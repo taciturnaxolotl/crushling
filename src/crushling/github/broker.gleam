@@ -3,9 +3,11 @@
 //// A request from a thread's sandbox goes as the person whose prompt the
 //// agent is on, when they've connected, or as whoever connected from that
 //// thread's ask instead; a read nobody connected for goes
-//// with the app's own token on a public repo, else with none. Pushes and
-//// opening pull requests only ever go as a person. What's missing comes
-//// back as a `Need`, which the caller can ask for and `await`.
+//// with the app's own token on a public repo, else with none. Pushes,
+//// opening pull requests and other writes only ever go as a person, and
+//// a thread's writes only once that person allows them there. What's
+//// missing comes back as a `Need`, which the caller can ask for and
+//// `await`.
 ////
 //// The broker keeps people's tokens fresh. A token about to expire is
 //// refreshed by one process per person while everyone asking for it waits,
@@ -24,6 +26,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
+import gleam/set.{type Set}
 
 /// The GitHub App people connect through, and its own key when known.
 pub type GitHub {
@@ -35,6 +38,8 @@ pub type Purpose {
   Read
   Push
   OpenPr
+  /// Comments, issues, reviews and the like, once the thread is unlocked.
+  Write
 }
 
 pub type Credential {
@@ -52,12 +57,16 @@ pub type Need {
   Install(repo: Repo)
   /// Nothing anyone can give: a token couldn't be had just now.
   Unavailable(reason: String)
+  /// Slack user `user`'s say-so for writes as them in the thread.
+  Unlock(repo: Option(Repo), user: String)
 }
 
 /// What an ask is for: a thread has at most one up for each.
 pub type Asking {
   Connecting
   Installing(repo: Repo)
+  /// Writes as `user`: each person the writes would go as has their own.
+  Unlocking(user: String)
 }
 
 /// What `need` asks for, if anyone can give it.
@@ -65,6 +74,7 @@ pub fn asking(need: Need) -> Result(Asking, Nil) {
   case need {
     Connect(..) -> Ok(Connecting)
     Install(repo:) -> Ok(Installing(repo))
+    Unlock(user:, ..) -> Ok(Unlocking(user))
     Unavailable(..) -> Error(Nil)
   }
 }
@@ -117,6 +127,8 @@ type Waited {
   /// A connection for thread `key`'s `requester`: theirs, or a stand-in's.
   ForConnection(key: String, requester: String)
   ForInstall(repo: Repo)
+  /// Thread `key`'s unlock for `user`, or its refusal.
+  ForUnlock(key: String, user: String)
 }
 
 /// Someone who connected from a thread's ask, for that ask's requester.
@@ -151,6 +163,18 @@ type Message {
   Vouch(key: String, user: String)
   /// `user` stands in for `requester` in thread `key`.
   Stood(key: String, requester: String, user: String)
+  /// Who thread `key`'s writes for `user` go as, and whether it's unlocked
+  /// for them; `scoped` when the thread's stand-in applies.
+  UnlockOf(
+    key: String,
+    user: String,
+    scoped: Bool,
+    reply: Subject(#(String, Bool)),
+  )
+  /// Whether thread `key` has an unlock ask up for `user`.
+  AskedUnlock(key: String, user: String, reply: Subject(Bool))
+  Unlocked(key: String, user: String)
+  UnlockRefused(key: String, user: String)
   Forget(key: String)
 }
 
@@ -169,6 +193,8 @@ type State {
     stand_ins: Dict(String, StandIn),
     /// The asks up, by thread key and what they ask for.
     asked: Dict(#(String, Asking), Asked),
+    /// Who each thread's writes are unlocked for, by key and Slack user.
+    unlocks: Set(#(String, String)),
   )
 }
 
@@ -185,6 +211,7 @@ pub fn start(setup: Setup) -> Result(Broker, actor.StartError) {
       watchers: dict.new(),
       stand_ins: dict.new(),
       asked: dict.new(),
+      unlocks: set.new(),
     )
     |> actor.initialised
     |> actor.selecting(
@@ -210,24 +237,36 @@ pub fn credential(
   repo: Option(Repo),
   purpose: Purpose,
 ) -> Result(Credential, Need) {
-  credential_of(broker, key, person(broker, None, requester), repo, purpose)
+  credential_of(broker, key, False, requester, repo, purpose)
 }
 
+/// `credential`, with thread `key`'s stand-in when `scoped`.
 fn credential_of(
   broker: Broker,
   key: String,
-  person: Person,
+  scoped: Bool,
+  requester: String,
   repo: Option(Repo),
   purpose: Purpose,
 ) -> Result(Credential, Need) {
+  let thread = case scoped {
+    True -> Some(key)
+    False -> None
+  }
+  let trouble = fn(reason) {
+    sys.warn("crushling: GitHub for " <> key <> ": " <> reason)
+    Unavailable(reason)
+  }
   use person <- result.try(
-    person
-    |> result.map_error(fn(reason) {
-      sys.warn("crushling: GitHub for " <> key <> ": " <> reason)
-      Unavailable(reason)
-    }),
+    person(broker, thread, requester) |> result.map_error(trouble),
   )
   case person, purpose, repo {
+    Some(#(login, token)), Write, _ ->
+      case unlocked(broker, key, requester, scoped) {
+        Ok(#(_, True)) -> Ok(AsPerson(login, token))
+        Ok(#(user, False)) -> Error(Unlock(repo, user))
+        Error(Nil) -> Error(trouble("the broker took too long"))
+      }
     Some(#(login, token)), _, _ -> Ok(AsPerson(login, token))
     None, Read, Some(repo) ->
       Ok(case app_of(broker) {
@@ -236,8 +275,19 @@ fn credential_of(
         None -> Anonymous
       })
     None, Read, None -> Ok(Anonymous)
-    None, Push, _ | None, OpenPr, _ -> Error(Connect(repo))
+    None, Push, _ | None, OpenPr, _ | None, Write, _ -> Error(Connect(repo))
   }
+}
+
+fn unlocked(
+  broker: Broker,
+  key: String,
+  user: String,
+  scoped: Bool,
+) -> Result(#(String, Bool), Nil) {
+  let reply = process.new_subject()
+  process.send(broker.subject, UnlockOf(key, user, scoped, reply))
+  process.receive(reply, person_ms)
 }
 
 /// What would help after GitHub refused a request made with `credential`:
@@ -280,6 +330,7 @@ fn await_for(
   let waited = case need {
     Connect(_) -> Ok(ForConnection(key, requester))
     Install(repo) -> Ok(ForInstall(repo))
+    Unlock(user:, ..) -> Ok(ForUnlock(key, user))
     Unavailable(_) -> Error(Nil)
   }
   case waited {
@@ -308,8 +359,7 @@ pub fn thread(broker: Broker, key: String) -> Result(Access, String) {
   use requester <- result.map(broker.setup.requester(key))
   Access(
     credential: fn(repo, purpose) {
-      let person = person(broker, Some(key), requester)
-      credential_of(broker, key, person, repo, purpose)
+      credential_of(broker, key, True, requester, repo, purpose)
     },
     refused: fn(credential, repo) { refused(broker, credential, repo) },
     ask: fn(need) { process.send(broker.subject, Ask(key, requester, need)) },
@@ -325,7 +375,26 @@ pub fn vouch(broker: Broker, key: String, user: String) -> Nil {
   process.send(broker.subject, Vouch(key, user))
 }
 
-/// Forget thread `key`'s stand-in and asks: its agent stopped.
+/// Whether thread `key` has an ask up for writes as `user`, which only
+/// they may answer.
+pub fn unlocking(broker: Broker, key: String, user: String) -> Bool {
+  let reply = process.new_subject()
+  process.send(broker.subject, AskedUnlock(key, user, reply))
+  process.receive(reply, person_ms) |> result.unwrap(False)
+}
+
+/// Let thread `key`'s writes go as `user` until its agent stops.
+pub fn unlock(broker: Broker, key: String, user: String) -> Nil {
+  process.send(broker.subject, Unlocked(key, user))
+}
+
+/// Turn down thread `key`'s ask for writes as `user`: whatever waited on
+/// it is refused.
+pub fn refuse_unlock(broker: Broker, key: String, user: String) -> Nil {
+  process.send(broker.subject, UnlockRefused(key, user))
+}
+
+/// Forget thread `key`'s stand-in, asks and unlocks: its agent stopped.
 pub fn forget(broker: Broker, key: String) -> Nil {
   process.send(broker.subject, Forget(key))
 }
@@ -455,11 +524,28 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         }
       }
     Stood(key, requester, user) -> stood(state, key, requester, user)
+    UnlockOf(key, user, scoped, reply) -> {
+      let user = case scoped {
+        True -> acting(state, key, user)
+        False -> user
+      }
+      process.send(reply, #(user, set.contains(state.unlocks, #(key, user))))
+      state
+    }
+    AskedUnlock(key, user, reply) -> {
+      process.send(reply, dict.has_key(state.asked, #(key, Unlocking(user))))
+      state
+    }
+    Unlocked(key, user) ->
+      State(..state, unlocks: set.insert(state.unlocks, #(key, user)))
+      |> unlock_answered(key, user)
+    UnlockRefused(key, user) -> unlock_answered(state, key, user)
     Forget(key) ->
       State(
         ..state,
         stand_ins: dict.delete(state.stand_ins, key),
         asked: dict.filter(state.asked, fn(asked, _) { asked.0 != key }),
+        unlocks: set.filter(state.unlocks, fn(unlock) { unlock.0 != key }),
       )
     InstallSeen(repo) -> {
       let state = State(..state, watchers: dict.delete(state.watchers, repo))
@@ -640,6 +726,19 @@ fn wait(state: State, waited: Waited, reply: Subject(Nil)) -> State {
         waiters: dict.insert(state.waiters, waited, [reply, ..waiting]),
       )
     }
+    // Unlocked between being refused and waiting.
+    ForUnlock(key:, user:) ->
+      case set.contains(state.unlocks, #(key, user)) {
+        True -> {
+          process.send(reply, Nil)
+          state
+        }
+        False ->
+          State(
+            ..state,
+            waiters: dict.insert(state.waiters, waited, [reply, ..waiting]),
+          )
+      }
   }
 }
 
@@ -683,7 +782,7 @@ fn settle_waiters(
         watchers: dict.delete(state.watchers, repo),
       )
     }
-    [], ForConnection(..) ->
+    [], ForConnection(..) | [], ForUnlock(..) ->
       State(..state, waiters: dict.delete(state.waiters, waited))
     left, _ -> State(..state, waiters: dict.insert(state.waiters, waited, left))
   }
@@ -716,11 +815,21 @@ fn connections_met(state: State, met: fn(String, String) -> Bool) -> State {
           True -> wake(state, waited, waiting)
           False -> state
         }
-      ForInstall(..) -> state
+      ForInstall(..) | ForUnlock(..) -> state
     }
   })
   |> meet(fn(key, asking, requester) {
     asking == Connecting && met(key, requester)
+  })
+}
+
+/// Thread `key`'s ask for writes as `user` was answered: whoever waited on
+/// it looks again, and the ask goes.
+fn unlock_answered(state: State, key: String, user: String) -> State {
+  let waited = ForUnlock(key, user)
+  wake(state, waited, dict.get(state.waiters, waited) |> result.unwrap([]))
+  |> meet(fn(asked_key, asking, _) {
+    asked_key == key && asking == Unlocking(user)
   })
 }
 

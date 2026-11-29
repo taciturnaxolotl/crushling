@@ -3,7 +3,9 @@
 //// connection, and waiting for a connection by subscription.
 
 import crushling/github
-import crushling/github/broker.{Anonymous, AsPerson, Connect, OpenPr, Push, Read}
+import crushling/github/broker.{
+  Anonymous, AsPerson, Connect, OpenPr, Push, Read, Unlock, Write,
+}
 import crushling/github/connect
 import crushling/github/repo
 import crushling/slack/workspace
@@ -474,5 +476,135 @@ pub fn a_thread_without_a_requester_takes_a_stand_in_test() {
   let assert Ok(True) = process.receive(done, 2000)
   let assert Ok(#("k", Connect(None))) = process.receive(met, 1000)
   let assert Ok(AsPerson("two", _)) = access.credential(None, Push)
+  store.close(s)
+}
+
+/// Writes go only as a person, and only once they've allowed them in the
+/// thread: for that thread and that person alone, until its agent stops.
+pub fn writes_need_the_thread_unlocked_test() {
+  let s = fresh_store()
+  let requester = holder("U1")
+  let met = process.new_subject()
+  let #(b, _) = start_granting(s, requester, met)
+  let assert Ok(access) = broker.thread(b, "k")
+  let assert Error(Connect(Some(_))) = access.credential(Some(hyper()), Write)
+  connect_with_login(s, "U1", "one")
+  let assert Error(Unlock(Some(_), "U1")) =
+    access.credential(Some(hyper()), Write)
+  // Reads and pushes don't wait on it.
+  let assert Ok(AsPerson("one", _)) = access.credential(None, Push)
+  access.ask(Unlock(None, "U1"))
+  let assert True = broker.unlocking(b, "k", "U1")
+  let assert False = broker.unlocking(b, "k", "U2")
+  broker.unlock(b, "k", "U1")
+  let assert Ok(#("k", Unlock(None, "U1"))) = process.receive(met, 1000)
+  let assert Ok(AsPerson("one", _)) = access.credential(None, Write)
+  let assert True = access.await(Unlock(None, "U1"), 100)
+  let assert False = broker.unlocking(b, "k", "U1")
+  // Another thread asks for itself.
+  let assert Ok(other) = broker.thread(b, "k2")
+  let assert Error(Unlock(None, "U1")) = other.credential(None, Write)
+  // A later requester in the thread needs their own say-so.
+  connect_with_login(s, "U3", "three")
+  process.send(requester, Set("U3"))
+  let assert Ok(later) = broker.thread(b, "k")
+  let assert Error(Unlock(None, "U3")) = later.credential(None, Write)
+  // Once the agent stops, the unlock goes too.
+  broker.forget(b, "k")
+  let assert Error(Unlock(None, "U1")) = access.credential(None, Write)
+  store.close(s)
+}
+
+/// A waiting write goes ahead when the person allows it.
+pub fn an_unlock_wakes_the_waiting_write_test() {
+  let s = fresh_store()
+  let met = process.new_subject()
+  let #(b, _) = start_granting(s, holder("U1"), met)
+  connect_with_login(s, "U1", "one")
+  let assert Ok(access) = broker.thread(b, "k")
+  let assert Error(Unlock(None, "U1") as need) = access.credential(None, Write)
+  access.ask(need)
+  let done = process.new_subject()
+  process.spawn(fn() { process.send(done, access.await(need, 5000)) })
+  process.sleep(50)
+  broker.unlock(b, "k", "U1")
+  let assert Ok(True) = process.receive(done, 2000)
+  let assert Ok(#("k", Unlock(None, "U1"))) = process.receive(met, 1000)
+  let assert Ok(AsPerson("one", _)) = access.credential(None, Write)
+  store.close(s)
+}
+
+/// Denied, the waiting write wakes but is still locked out, and the ask
+/// goes.
+pub fn a_refused_unlock_wakes_the_waiting_write_test() {
+  let s = fresh_store()
+  let met = process.new_subject()
+  let #(b, _) = start_granting(s, holder("U1"), met)
+  connect_with_login(s, "U1", "one")
+  let assert Ok(access) = broker.thread(b, "k")
+  let need = Unlock(None, "U1")
+  access.ask(need)
+  let done = process.new_subject()
+  process.spawn(fn() { process.send(done, access.await(need, 5000)) })
+  process.sleep(50)
+  broker.refuse_unlock(b, "k", "U1")
+  let assert Ok(True) = process.receive(done, 2000)
+  let assert Ok(#("k", Unlock(None, "U1"))) = process.receive(met, 1000)
+  let assert Error(Unlock(None, "U1")) = access.credential(None, Write)
+  let assert False = broker.unlocking(b, "k", "U1")
+  store.close(s)
+}
+
+/// A stand-in's writes need the stand-in's say-so, and only they may give
+/// it.
+pub fn a_stand_in_unlocks_for_themselves_test() {
+  let s = fresh_store()
+  let #(b, _) = start_granting(s, holder("U1"), process.new_subject())
+  let assert Ok(access) = broker.thread(b, "k")
+  access.ask(Connect(None))
+  broker.vouch(b, "k", "U2")
+  connect_with_login(s, "U2", "two")
+  let assert Error(Unlock(None, "U2") as need) = access.credential(None, Write)
+  access.ask(need)
+  let assert True = broker.unlocking(b, "k", "U2")
+  broker.unlock(b, "k", "U2")
+  let assert Ok(AsPerson("two", _)) = access.credential(None, Write)
+  store.close(s)
+}
+
+/// Each person the writes would go as is asked for themselves: answering
+/// one ask wakes and meets only that one.
+pub fn unlock_asks_are_per_person_test() {
+  let s = fresh_store()
+  let requester = holder("U1")
+  let met = process.new_subject()
+  let #(b, _) = start_granting(s, requester, met)
+  connect_with_login(s, "U1", "one")
+  connect_with_login(s, "U3", "three")
+  let assert Ok(first) = broker.thread(b, "k")
+  process.send(requester, Set("U3"))
+  let assert Ok(second) = broker.thread(b, "k")
+  let one = Unlock(None, "U1")
+  let three = Unlock(None, "U3")
+  first.ask(one)
+  second.ask(three)
+  let assert True = broker.unlocking(b, "k", "U1")
+  let assert True = broker.unlocking(b, "k", "U3")
+  let woke = process.new_subject()
+  process.spawn(fn() { process.send(woke, #("U1", first.await(one, 3000))) })
+  process.spawn(fn() { process.send(woke, #("U3", second.await(three, 3000))) })
+  process.sleep(50)
+  broker.unlock(b, "k", "U3")
+  let assert Ok(#("U3", True)) = process.receive(woke, 1000)
+  let assert Ok(#("k", Unlock(None, "U3"))) = process.receive(met, 1000)
+  // U1's write still waits, and their ask is still up.
+  let assert Error(Nil) = process.receive(woke, 200)
+  let assert Error(Nil) = process.receive(met, 0)
+  let assert True = broker.unlocking(b, "k", "U1")
+  let assert Ok(AsPerson("three", _)) = second.credential(None, Write)
+  let assert Error(Unlock(None, "U1")) = first.credential(None, Write)
+  broker.refuse_unlock(b, "k", "U1")
+  let assert Ok(#("U1", True)) = process.receive(woke, 1000)
+  let assert Ok(#("k", Unlock(None, "U1"))) = process.receive(met, 1000)
   store.close(s)
 }

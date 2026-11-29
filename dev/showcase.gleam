@@ -422,6 +422,16 @@ fn samples(channel: String) -> List(Sample) {
       ),
     ),
     md("F3", "after pressing install", nudge.installing("charmbracelet")),
+    bk(
+      "F3-unlock",
+      "writes ask",
+      nudge.ask_unlock(channel, thread.1, Some(target), "U0123456789"),
+    ),
+    md(
+      "F3-only",
+      "writes ask: someone else",
+      nudge.only_unlocker("U0123456789"),
+    ),
     md(
       "F4",
       "device code",

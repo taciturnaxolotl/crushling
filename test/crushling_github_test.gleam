@@ -486,6 +486,20 @@ pub fn nudge_test() {
   // Asks posted before refs had a version still name their thread.
   let assert Ok(action_ref.ThreadRef("C1", "1.5")) = action_ref.decode("C1|1.5")
   let assert Error(Nil) = action_ref.decode("")
+  let #(text, blocks) = nudge.ask_unlock("C1", "1.5", Some(hyper), "U9")
+  let assert "The agent wants to comment on, close, or open issues and pull requests as <@U9> in this thread." =
+    text
+  let shown = string.inspect(blocks)
+  let assert True = string.contains(shown, "Allow GitHub writes?")
+  let assert True = string.contains(shown, nudge.allow_action)
+  let assert True = string.contains(shown, nudge.deny_action)
+  // Its buttons name the thread and the person it asks.
+  let ask = action_ref.encode(action_ref.UnlockRef("C1", "1.5", "U9"))
+  let assert True = string.contains(shown, ask)
+  let assert Ok(action_ref.UnlockRef("C1", "1.5", "U9")) =
+    action_ref.decode(ask)
+  let assert "_Only <@U9> can allow writes as themselves._" =
+    nudge.only_unlocker("U9")
 }
 
 pub fn github_command_test() {

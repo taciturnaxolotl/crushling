@@ -2,7 +2,7 @@
 //// what their Home shows, PR card presses that open PRs as them, nudges to
 //// connect, and who a thread's agent works for.
 
-import crushling/conversation.{Conversation}
+import crushling/conversation.{type Conversation, Conversation}
 import crushling/github/broker
 import crushling/github/connect
 import crushling/github/nudge
@@ -181,6 +181,8 @@ pub fn nudge(state: State(msg), key: String, need: broker.Need) -> State(msg) {
                 |> option.map(fn(accounts) {
                   nudge.ask_install(repo, accounts.install_url)
                 })
+              broker.Unlock(repo:, user:) ->
+                Some(nudge.ask_unlock(channel, thread_ts, repo, user))
               broker.Unavailable(..) -> None
             }
             let posted = case ask {
@@ -208,6 +210,38 @@ pub fn nudge(state: State(msg), key: String, need: broker.Need) -> State(msg) {
       }
     _, _ -> state
   }
+}
+
+/// `user` pressed Allow or Deny on thread `key`'s ask for writes as
+/// `named`: only they may answer it, and only while the broker has it up.
+pub fn unlock(
+  state: State(msg),
+  key: String,
+  user: String,
+  named: String,
+  allow: Bool,
+  place: Conversation,
+) -> State(msg) {
+  let broker = state.broker
+  let workspace = state.config.workspace
+  let tell = fn(text) {
+    workspace.whisper_later(workspace, place, user, workspace.Message(text, []))
+  }
+  case user == named {
+    False -> tell(nudge.only_unlocker(named))
+    // Off the registry: the broker may be busy.
+    True -> {
+      process.spawn_unlinked(fn() {
+        case broker.unlocking(broker, key, user), allow {
+          True, True -> broker.unlock(broker, key, user)
+          True, False -> broker.refuse_unlock(broker, key, user)
+          False, _ -> tell(text.ask_expired)
+        }
+      })
+      Nil
+    }
+  }
+  state
 }
 
 /// Whether thread `key` has an ask for `asking` up, or posting; a post that

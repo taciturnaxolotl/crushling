@@ -81,6 +81,8 @@ pub type Message {
   Slash(channel: String, user: String, text: String)
   /// `user` pressed Connect on the note asking them, in a thread.
   GitHubConnectIn(user: String, place: connect.Place)
+  /// `user` pressed Allow (or Deny) on the ask for writes as `named`.
+  GitHubUnlock(user: String, place: connect.Place, named: String, allow: Bool)
   /// The workspace's GitHub broker, for requests from its threads.
   GitHubBroker(reply: Subject(Broker))
   /// Who thread `key`'s agent works for, "" for nobody.
@@ -350,6 +352,7 @@ fn from_user(message: Message, lifecycle: shutdown.Lifecycle) -> Bool {
     | _, HomeOpened(..)
     | _, GitHubConnect(..)
     | _, GitHubConnectIn(..)
+    | _, GitHubUnlock(..)
     | _, GitHubDisconnect(..)
     | _, PrPressed(..)
     -> True
@@ -378,6 +381,15 @@ fn serve(state: State, message: Message) -> State {
         user,
       )
       accounts.show_home(state, user, Connect(Some(place)), True)
+    }
+    GitHubUnlock(user, place, named, allow) -> {
+      let here = conversation.from_slack(place.channel, place.thread_ts)
+      use <- admit(state, user, message, fn() {
+        core.tell_privately(state, here, user, text.cant_use)
+        state
+      })
+      let key = key(core.team(state), place.channel, place.thread_ts)
+      accounts.unlock(state, key, user, named, allow, here)
     }
     GitHubDisconnect(user) -> {
       process.send(state.connect, connect.Disconnect(user, None))

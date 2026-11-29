@@ -84,7 +84,26 @@ fn nudged(pressed: nudge.Pressed) -> registry.Message {
   case pressed {
     nudge.ConnectHere(user:, place:) -> registry.GitHubConnectIn(user, place)
     nudge.Installing(respond:, text:) -> registry.Respond(respond, text, True)
+    nudge.Unlocking(user:, place:, named:, allow:) ->
+      registry.GitHubUnlock(user, place, named, allow)
   }
+}
+
+/// What a press on the button or menu `action_id` tells the registry, if
+/// anything: the router's decoding, for tests.
+@internal
+pub fn press(
+  action_id: String,
+  action: interaction.BlockAction,
+  payload: interaction.BlockActionsPayload,
+  workspace: Workspace,
+) -> Result(registry.Message, Nil) {
+  use handler <- result.try(
+    list.find(interactions(), fn(handler) {
+      list.contains(handler.actions, action_id)
+    }),
+  )
+  handler.decode(action, payload, workspace)
 }
 
 pub fn router(base: app.App, find: Find) -> app.App {

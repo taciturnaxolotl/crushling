@@ -15,6 +15,8 @@ import gleam/string
 pub type Ref {
   /// A thread, by its channel and root ts.
   ThreadRef(channel: String, thread_ts: String)
+  /// An ask in a thread for writes as Slack user `user`.
+  UnlockRef(channel: String, thread_ts: String, user: String)
   /// A part of a model card (`ModelMenu` or `ConfirmButton`) for the thread
   /// at `channel` and `thread_ts`, drawn for `model`.
   CardRef(part: CardPart, channel: String, thread_ts: String, model: String)
@@ -36,6 +38,11 @@ const separator = "|"
 pub fn encode(ref: Ref) -> String {
   let #(kind, fields) = case ref {
     ThreadRef(channel:, thread_ts:) -> #("thread", [channel, thread_ts])
+    UnlockRef(channel:, thread_ts:, user:) -> #("unlock", [
+      channel,
+      thread_ts,
+      user,
+    ])
     CardRef(part:, channel:, thread_ts:, model:) -> #(
       case part {
         ModelMenu -> "model"
@@ -55,6 +62,8 @@ pub fn encode(ref: Ref) -> String {
 pub fn decode(value: String) -> Result(Ref, Nil) {
   case string.split(value, separator) {
     ["1", "thread", channel, thread_ts] -> Ok(ThreadRef(channel, thread_ts))
+    ["1", "unlock", channel, thread_ts, user] ->
+      Ok(UnlockRef(channel, thread_ts, user))
     ["1", "model", channel, thread_ts, ..model] ->
       card(ModelMenu, channel, thread_ts, model)
     ["1", "confirm", channel, thread_ts, ..model] ->

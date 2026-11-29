@@ -1,9 +1,8 @@
-//// GitHub reads through the bridge: the route against a fake GitHub, the
-//// thread tokens, the sandbox's git settings, and the read-only check on
-//// GraphQL.
+//// GitHub through the bridge: the route against a fake GitHub, the thread
+//// tokens, the sandbox's git settings, and which API writes go through.
 
 import crushling/github/broker.{
-  Anonymous, AsApp, AsPerson, Connect, Install, Read, Unavailable,
+  Anonymous, AsApp, AsPerson, Connect, Install, Read, Unavailable, Unlock, Write,
 }
 import crushling/github/repo
 import crushling/github/route
@@ -39,6 +38,9 @@ const broken = "T1-C3-1.0"
 
 /// Not connected, but connects (as ghu_late) when asked.
 const late = "T1-C4-1.0"
+
+/// Connected as ghu_d, and denies writes when asked.
+const denying = "T1-C6-1.0"
 
 // Tokens --------------------------------------------------------------------
 
@@ -111,27 +113,6 @@ pub fn sandbox_env_test() {
         <> bound
         <> "'",
     )
-}
-
-pub fn only_reads_test() {
-  let q = fn(query) {
-    route.only_reads(bit_array.from_string(
-      "{\"query\":" <> string.inspect(query) <> "}",
-    ))
-  }
-  let assert True = q("query { viewer { login } }")
-  let assert True = q("{ repository(owner: \"a\", name: \"b\") { id } }")
-  let assert False = q("mutation { addStar(input: {}) { clientMutationId } }")
-  let assert False = q("  # a comment\n mutation M { x }")
-  let assert False = q("subscription { x }")
-  let assert False = q("query A { a } mutation B { b }")
-  // Only outside strings and comments.
-  let assert True = q("{ search(query: \"mutation testing\") { issueCount } }")
-  let assert True = q("# mutation\n{ viewer { login } }")
-  let assert True = q("{ a(b: \"\"\"say \\\"\"\" mutation\"\"\") }")
-  // Not GraphQL at all.
-  let assert False = route.only_reads(<<"mutation { x }">>)
-  let assert False = route.only_reads(<<"{\"variables\":{}}">>)
 }
 
 // The route against a fake GitHub ---------------------------------------------
@@ -220,6 +201,7 @@ fn fake_github(arrivals: Subject(Arrival), flags: Flags) -> Int {
       "/repos/octo/private", False -> #(404, [], "{\"message\":\"Not Found\"}")
       "/graphql", True -> #(200, [], "{\"data\":{}}")
       "/graphql", False -> #(401, [], "{\"message\":\"no\"}")
+      "/repos/octo/public/issues", True -> #(201, [], "{\"number\":7}")
       _, _ -> #(404, [], "")
     }
     list.fold(headers, response.new(status), fn(resp, header) {
@@ -288,6 +270,7 @@ fn access(
   let person = fn() {
     case key {
       "T1-C1-1.0" -> Some("ghu_a")
+      "T1-C6-1.0" -> Some("ghu_d")
       "T1-C4-1.0" ->
         case has(flags, "connected") {
           True -> Some("ghu_late")
@@ -303,12 +286,19 @@ fn access(
       _ -> True
     }
   }
+  // Writes are unlocked once asked, except in the thread that denies them.
+  let unlocked = fn() { key != denying && has(flags, "unlocked") }
   case key {
     "T1-C3-1.0" -> Error("store down")
     _ ->
       Ok(broker.Access(
         credential: fn(target, purpose) {
           case person(), purpose, target {
+            Some(token), Write, _ ->
+              case unlocked() {
+                True -> Ok(AsPerson("someone", token))
+                False -> Error(Unlock(target, "U1"))
+              }
             Some(token), _, _ -> Ok(AsPerson("someone", token))
             // The app's token is only for the public repo.
             None, Read, Some(target) ->
@@ -335,6 +325,8 @@ fn access(
           process.send(nudged, describe(need))
           case key, need {
             "T1-C4-1.0", Connect(..) -> set("connected")
+            "T1-C6-1.0", Unlock(..) -> Nil
+            _, Unlock(..) -> set("unlocked")
             _, Install(target) ->
               case repo.name(target) == elsewhere_name {
                 True -> set("installed")
@@ -348,6 +340,8 @@ fn access(
             case need {
               Connect(..) -> person() != None
               Install(target) -> installed(target)
+              // A refusal wakes the wait too.
+              Unlock(..) -> key == denying || unlocked()
               Unavailable(..) -> False
             }
           }
@@ -375,6 +369,7 @@ fn describe(need: broker.Need) -> String {
     Connect(Some(target)) -> "connect:" <> repo.full(target)
     Connect(None) -> "connect"
     Install(target) -> "install:" <> repo.full(target)
+    Unlock(..) -> "unlock"
     Unavailable(..) -> "unavailable"
   }
 }
@@ -811,35 +806,135 @@ pub fn the_api_reads_as_the_person_test() {
   let assert Ok("connect:octo/private") = process.receive(s.nudged, 1000)
 }
 
-pub fn the_api_only_reads_test() {
+/// `gh`, from thread `key`, with a JSON body.
+fn gh(
+  setup: Setup,
+  key: String,
+  method: http.Method,
+  path: String,
+  body: BitArray,
+) -> gun.Response {
+  ask(
+    setup,
+    method,
+    path,
+    [
+      #("host", "api.github.com"),
+      #("authorization", "token " <> token.bound(secret, token.GitHub, key)),
+      #("content-type", "application/json"),
+    ],
+    body,
+  )
+}
+
+pub fn the_api_refuses_what_agents_may_not_do_test() {
   let s = setup()
-  let gh = fn(method, path, body) {
-    ask(
-      s,
-      method,
-      path,
-      [
-        #("host", "api.github.com"),
-        #(
-          "authorization",
-          "token " <> token.bound(secret, token.GitHub, connected),
-        ),
-        #("content-type", "application/json"),
-      ],
-      body,
-    )
-  }
+  let gh = fn(method, path, body) { gh(s, connected, method, path, body) }
   let assert 200 =
     gh(http.Post, "/graphql", <<"{\"query\":\"{ viewer { login } }\"}">>).status
   let arrival = arrived(s)
   let assert True = arrival.body == <<"{\"query\":\"{ viewer { login } }\"}">>
   let refused = gh(http.Post, "/graphql", <<"{\"query\":\"mutation { x }\"}">>)
   let assert 403 = refused.status
-  let assert True = string.contains(text(refused), "only lets reads through")
-  let assert 403 = gh(http.Post, "/repos/octo/public/issues", <<"{}">>).status
+  let assert True =
+    string.contains(text(refused), "doesn't let agents do that on GitHub")
+  let merge = <<
+    "{\"query\":\"mutation { mergePullRequest(input: {}) { clientMutationId } }\"}",
+  >>
+  let assert 403 = gh(http.Post, "/graphql", merge).status
   let assert 403 = gh(http.Delete, "/repos/octo/public", <<>>).status
   let assert 403 = gh(http.Patch, "/repos/octo/public", <<"{}">>).status
+  let assert 403 = gh(http.Put, "/repos/octo/public/pulls/1/merge", <<>>).status
+  let assert 403 = gh(http.Post, "/repos/octo/public/git/refs", <<"{}">>).status
   let assert True = nothing_arrived(s)
+  // Nobody was asked to allow any of it.
+  let assert Error(Nil) = process.receive(s.nudged, 0)
+}
+
+/// A write waits for the person to allow writes in the thread, then goes
+/// as them; the next one goes straight through.
+pub fn writes_wait_for_the_unlock_test() {
+  let s = setup()
+  let body = <<"{\"title\":\"flaky\"}">>
+  let resp = gh(s, connected, http.Post, "/repos/octo/public/issues", body)
+  let assert 201 = resp.status
+  let assert Ok("unlock") = process.receive(s.nudged, 0)
+  let arrival = arrived(s)
+  let assert Ok("Bearer ghu_a") = header(arrival, "authorization")
+  let assert True = arrival.body == body
+  let comment = <<
+    "{\"query\":\"mutation($id: ID!) { addComment(input: {subjectId: $id, body: \\\"hi\\\"}) { clientMutationId } }\"}",
+  >>
+  let assert 200 = gh(s, connected, http.Post, "/graphql", comment).status
+  let assert Ok("Bearer ghu_a") = header(arrived(s), "authorization")
+  let assert Error(Nil) = process.receive(s.nudged, 0)
+}
+
+/// Denied, a write never reaches GitHub, and the agent is told not to try
+/// again; without a connection, a write asks for one first.
+pub fn denied_writes_are_refused_test() {
+  let s = setup()
+  let resp =
+    gh(s, denying, http.Post, "/repos/octo/public/issues/3/comments", <<"{}">>)
+  let assert 403 = resp.status
+  let assert True = string.contains(text(resp), "denied GitHub writes")
+  let assert Ok("unlock") = process.receive(s.nudged, 0)
+  let assert True = nothing_arrived(s)
+  let resp = gh(s, anonymous, http.Post, "/repos/octo/public/issues", <<"{}">>)
+  let assert 403 = resp.status
+  let assert True = string.contains(text(resp), "haven't connected")
+  let assert Ok("connect:octo/public") = process.receive(s.nudged, 0)
+  let assert True = nothing_arrived(s)
+}
+
+pub fn writable_test() {
+  let w = fn(method, path) {
+    route.writable(method, string.split(path, "/") |> list.drop(1))
+  }
+  let repo = "/repos/octo/hyper"
+  let assert True = w(http.Post, repo <> "/issues")
+  let assert True = w(http.Patch, repo <> "/issues/12")
+  let assert True = w(http.Post, repo <> "/issues/12/comments")
+  let assert True = w(http.Patch, repo <> "/issues/comments/99")
+  let assert True = w(http.Delete, repo <> "/issues/comments/99")
+  let assert True = w(http.Post, repo <> "/issues/12/labels")
+  let assert True = w(http.Put, repo <> "/issues/12/labels")
+  let assert True = w(http.Delete, repo <> "/issues/12/labels/bug")
+  let assert True = w(http.Post, repo <> "/issues/12/assignees")
+  let assert True = w(http.Delete, repo <> "/issues/12/assignees")
+  let assert True = w(http.Post, repo <> "/issues/12/reactions")
+  let assert True = w(http.Post, repo <> "/issues/comments/99/reactions")
+  let assert True = w(http.Post, repo <> "/pulls")
+  let assert True = w(http.Patch, repo <> "/pulls/4")
+  let assert True = w(http.Post, repo <> "/pulls/4/comments")
+  let assert True = w(http.Post, repo <> "/pulls/4/reviews")
+  let assert True = w(http.Post, repo <> "/pulls/4/reviews/8/events")
+  let assert True = w(http.Post, repo <> "/pulls/4/requested_reviewers")
+  let assert True = w(http.Delete, repo <> "/pulls/4/requested_reviewers")
+  let assert True = w(http.Post, repo <> "/pulls/comments/99/reactions")
+  // Wrong methods, and numbers that aren't.
+  let assert False = w(http.Delete, repo <> "/issues/12")
+  let assert False = w(http.Put, repo <> "/issues")
+  let assert False = w(http.Patch, repo <> "/issues/comments")
+  let assert False = w(http.Patch, repo <> "/issues/x")
+  let assert False = w(http.Patch, repo <> "/issues/012")
+  let assert False = w(http.Delete, repo <> "/pulls/4/reviews")
+  // Never, unlocked or not.
+  let assert False = w(http.Put, repo <> "/pulls/4/merge")
+  let assert False = w(http.Post, repo <> "/merges")
+  let assert False = w(http.Post, repo <> "/git/refs")
+  let assert False = w(http.Patch, repo <> "/git/refs/heads/main")
+  let assert False = w(http.Put, repo <> "/contents/README.md")
+  let assert False = w(http.Delete, repo)
+  let assert False = w(http.Patch, repo)
+  let assert False = w(http.Post, repo <> "/hooks")
+  let assert False = w(http.Post, repo <> "/keys")
+  let assert False = w(http.Put, repo <> "/collaborators/someone")
+  let assert False = w(http.Put, repo <> "/actions/secrets/X")
+  let assert False = w(http.Post, repo <> "/releases")
+  let assert False = w(http.Post, repo <> "/branches/main/rename")
+  let assert False = w(http.Post, "/user/repos")
+  let assert False = w(http.Post, "/gists")
 }
 
 pub fn the_api_refuses_odd_paths_test() {
@@ -970,26 +1065,4 @@ fn real_clone() -> Nil {
   let assert 200 = resp.status
   let assert True = string.contains(text(resp), "\"full_name\"")
   Nil
-}
-
-pub fn graphql_target_test() {
-  let full = fn(body) {
-    route.graphql_target(bit_array.from_string(body))
-    |> option.map(repo.full)
-  }
-  // gh's own queries pass the repo as variables.
-  let assert Some("octo/hyper") =
-    full(
-      "{\"query\":\"query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){id}}\",\"variables\":{\"owner\":\"octo\",\"repo\":\"hyper\",\"first\":5}}",
-    )
-  let assert Some("octo/hyper") =
-    full(
-      "{\"query\":\"{ repository(owner: \\\"octo\\\", name: \\\"hyper\\\") { id } }\"}",
-    )
-  // Nothing to go by, or two repos: no guess.
-  let assert None = full("{\"query\":\"{ viewer { login } }\"}")
-  let assert None =
-    full(
-      "{\"query\":\"{ a: repository(owner: \\\"o\\\", name: \\\"x\\\") { id } b: repository(owner: \\\"o\\\", name: \\\"y\\\") { id } }\"}",
-    )
 }

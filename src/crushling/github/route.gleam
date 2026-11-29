@@ -12,24 +12,25 @@
 //// - git: fetches and clones (`git-upload-pack`), and pushes
 ////   (`git-receive-pack`) that only touch `crushling/…` branches; LFS is
 ////   refused.
-//// - the API: GET and HEAD, and GraphQL queries; any other method, and any
-////   GraphQL mutation or subscription, is refused.
+//// - the API: GET and HEAD, and GraphQL queries; writes on `writable`'s
+////   list (comments, issues, pull requests, reviews) and the GraphQL
+////   mutations `github/graphql` allows, as the person once they unlock the
+////   thread; anything else is refused.
 ////
 //// Responses stream back through `relay`. A git error is answered in
 //// words git shows the agent, so it can say what to do.
 
 import crushling/github/broker.{
   type Access, type Credential, type Need, type Purpose, Anonymous, AsApp,
-  AsPerson, Connect, Install, OpenPr, Push, Read, Unavailable,
+  AsPerson, Connect, Install, OpenPr, Push, Read, Unavailable, Unlock, Write,
 }
+import crushling/github/graphql
 import crushling/github/repo.{type Repo}
 import crushling/relay
 import crushling/sandbox_http
 import crushling/sys
 import crushling/token
 import gleam/bit_array
-import gleam/dict
-import gleam/dynamic/decode
 import gleam/http
 import gleam/http/request.{type Request}
 import gleam/http/response.{type Response}
@@ -52,7 +53,7 @@ pub type Setup {
     api: relay.Upstream,
     /// How sandboxes reach the bridge, for redirects.
     bridge_url: String,
-    /// How long a request waits for someone to connect or install.
+    /// How long a request waits for someone to connect, install or allow.
     wait_ms: Int,
     /// The epoch of thread `key`'s running sandbox, when known: then only
     /// a token minted for it (`env_at`) gets through. None takes any.
@@ -60,8 +61,8 @@ pub type Setup {
   )
 }
 
-/// How long a read waits for someone to connect or install: a little under
-/// the fifteen minutes GitHub's device code lasts.
+/// How long a request waits for someone to connect, install or allow: a
+/// little under the fifteen minutes GitHub's device code lasts.
 pub const default_wait_ms = 600_000
 
 pub fn github() -> relay.Upstream {
@@ -125,7 +126,7 @@ fn git_base(bridge_url: String) -> String {
 
 /// What the agent is told about GitHub, with its Slack tools.
 pub const instructions =
-  "GitHub: `git` and `gh` work as usual. crushling sends them to GitHub as the person whose message you're working on, with their access and no more; the sandbox holds no token, so never log in, set a token, or ask anyone to enter a GitHub code: that would go around the person's own connection. Reads go through: clone, fetch, `gh pr view`/`diff`/`checks`, `gh issue view`, `gh api` GETs and GraphQL queries. You may push, but only to branches named `crushling/<what>`, like `git push origin HEAD:crushling/fix-flaky-test`; force-pushing such a branch is fine, deleting one or pushing anywhere else is refused. To open a pull request, push the branch, then call the `propose_pr` tool: it posts a card and a person opens the PR from it, as themselves. `gh pr create`, commenting and other writes through `gh` are refused. If a read needs them to connect GitHub, or to add crushling's GitHub App to an account, crushling asks them in the thread and the command waits until they do (it may move to the background; wait for it). If a read is still refused, the error says why."
+  "GitHub: `git` and `gh` work as usual. crushling sends them to GitHub as the person whose message you're working on, with their access and no more; the sandbox holds no token, so never log in, set a token, or ask anyone to enter a GitHub code: that would go around the person's own connection. Reads go through: clone, fetch, `gh pr view`/`diff`/`checks`, `gh issue view`, `gh api` GETs and GraphQL queries. You may push, but only to branches named `crushling/<what>`, like `git push origin HEAD:crushling/fix-flaky-test`; force-pushing such a branch is fine, deleting one or pushing anywhere else is refused. Commenting, closing, reopening and labelling issues, opening a pull request from a pushed branch with `gh pr create`, and reviews work as the person once they allow writes in this thread: crushling asks them the first time and the command waits. Alternatively, call the `propose_pr` tool after pushing: it posts a card and a person opens the PR from it, as themselves. Merging, pushing outside crushling/ branches and repository settings are refused. If something needs them to connect GitHub, add crushling's GitHub App to an account, or allow writes, crushling asks them in the thread and the command waits until they do (it may move to the background; wait for it). If a request is still refused, the error says why; don't retry one they denied."
 
 /// The route for `/git/...` and for requests to `api.github.com`.
 pub fn route(setup: Setup) -> sandbox_http.Route {
@@ -352,7 +353,7 @@ fn forward_git(
     <> option.map(req.query, fn(q) { "?" <> q }) |> option.unwrap("")
   let method = http.method_to_string(req.method)
   let answer = fn(text) { plain(403, "crushling: " <> text) }
-  use credential, deny <- reading(
+  use credential, deny <- credentialed(
     setup,
     key,
     access,
@@ -421,43 +422,72 @@ pub fn refusal(
   need: Option(Need),
   on: Option(Repo),
 ) -> String {
-  let what = case on {
-    Some(target) -> repo.full(target)
-    None -> "That"
+  // `what` starts a sentence; `it` goes in one.
+  let #(what, it) = case on {
+    Some(target) -> #(repo.full(target), repo.full(target))
+    None -> #("That", "that repository")
   }
+  let verb = verb(purpose)
   case purpose, need {
-    Push, None | OpenPr, None ->
-      "the GitHub account of the person you're working for can't push to "
-      <> what
+    Read, None ->
+      what
+      <> " can't be read with the GitHub account of the person you're working for: it may not exist, or they don't have access to it."
+    _, None ->
+      "the GitHub account of the person you're working for can't "
+      <> verb.plain
+      <> " "
+      <> it
       <> ". They may not have write access to it."
-    Push, Some(Connect(_)) | OpenPr, Some(Connect(_)) ->
-      "pushing to "
-      <> what
-      <> " needs the GitHub account of the person you're working for, and they haven't connected it. crushling asked them in this thread and waited, but they didn't connect in time. Tell them; it works once they connect."
     Read, Some(Connect(_)) ->
       what
       <> " isn't public, and the person you're working for hasn't connected their GitHub account. crushling asked them in this thread and waited, but they didn't connect in time. Tell them what you were trying to read; it works once they connect."
+    _, Some(Connect(_)) ->
+      verb.doing
+      <> " "
+      <> it
+      <> " needs the GitHub account of the person you're working for, and they haven't connected it. crushling asked them in this thread and waited, but they didn't connect in time. Tell them; it works once they connect."
+    _, Some(Unlock(..)) ->
+      verb.doing
+      <> " "
+      <> it
+      <> " as the person you're working for needs them to allow GitHub writes in this thread. crushling asked them and waited, but they didn't answer in time. Tell them; it works once they press Allow."
     _, Some(Install(target)) -> {
       let owner = repo.owner(target)
       "crushling's GitHub App isn't installed on "
       <> owner
       <> ", so "
-      <> what
-      <> " can't be read, even as the person you're working for. crushling asked them in this thread to add it and waited; if they don't own "
+      <> it
+      <> " can't be "
+      <> verb.done
+      <> ", even as the person you're working for. crushling asked them in this thread to add it and waited; if they don't own "
       <> owner
       <> ", one of its owners has to approve it. Tell them; it works once it's installed."
     }
     _, Some(Unavailable(_)) ->
-      "couldn't get a GitHub token for " <> what <> "; try again."
-    Read, None ->
-      what
-      <> " can't be read with the GitHub account of the person you're working for: it may not exist, or they don't have access to it."
+      "couldn't get a GitHub token for " <> it <> "; try again."
   }
 }
 
+/// How a purpose is said in a refusal: "push to", "pushing to", "pushed to".
+type Verb {
+  Verb(plain: String, doing: String, done: String)
+}
+
+fn verb(purpose: Purpose) -> Verb {
+  case purpose {
+    Read -> Verb("read", "reading", "read")
+    Push | OpenPr -> Verb("push to", "pushing to", "pushed to")
+    Write -> Verb("write to", "writing to", "written to")
+  }
+}
+
+/// What the agent is told when the person turned down writes.
+pub const denied =
+  "the person you're working for denied GitHub writes in this thread, so that wasn't done. Don't try again unless they ask you to."
+
 // The API ------------------------------------------------------------------
 
-const max_graphql_body = 1_000_000
+const max_api_body = 1_000_000
 
 /// Request headers not passed on: the bridge sets the token, and gun the
 /// host and length.
@@ -484,39 +514,101 @@ fn api(
       repo.from_api_segments(owner, name) |> result.map(Some)
     _ -> Ok(None)
   }
+  let forward = fn(target, purpose, body) {
+    use access <- with_access(setup, key)
+    api_forward(setup, req, key, access, target, purpose, body)
+  }
   case odd, target {
     True, _ -> api_error(400, "crushling won't send that path to GitHub")
     _, Error(Nil) -> api_error(404, "That isn't a GitHub repository")
     False, Ok(target) ->
       case req.method, req.path {
-        http.Get, _ | http.Head, _ -> {
-          use access <- with_access(setup, key)
-          api_forward(setup, req, key, access, target, None)
-        }
-        http.Post, "/graphql" ->
-          case relay.read_body(req, max_graphql_body, 60_000) {
-            Error(_) -> api_error(400, "crushling couldn't read the query")
-            Ok(body) ->
-              case only_reads(body) {
-                True -> {
-                  use access <- with_access(setup, key)
-                  // A query names its repo inside, so an ask can say which.
-                  let target = option.or(target, graphql_target(body))
-                  api_forward(setup, req, key, access, target, Some(body))
-                }
-                False -> read_only()
+        http.Get, _ | http.Head, _ -> forward(target, Read, None)
+        http.Post, "/graphql" -> {
+          use body <- api_body(req)
+          case graphql.parse(body) {
+            Error(Nil) -> api_error(400, "crushling couldn't read the query")
+            Ok(parsed) -> {
+              // A query names its repo inside, so an ask can say which.
+              let target = option.or(target, graphql.target(parsed))
+              case graphql.kind(parsed) {
+                graphql.Reads -> forward(target, Read, Some(body))
+                graphql.Writes -> forward(target, Write, Some(body))
+                graphql.Refused -> not_allowed()
               }
+            }
           }
-        _, _ -> read_only()
+        }
+        method, _ ->
+          case writable(method, segments) {
+            True -> {
+              use body <- api_body(req)
+              forward(target, Write, Some(body))
+            }
+            False -> not_allowed()
+          }
       }
   }
 }
 
-fn read_only() -> Response(mist.ResponseData) {
+fn api_body(
+  req: Request(mist.Connection),
+  next: fn(BitArray) -> Response(mist.ResponseData),
+) -> Response(mist.ResponseData) {
+  case relay.read_body(req, max_api_body, 60_000) {
+    Ok(body) -> next(body)
+    Error(_) -> api_error(400, "crushling couldn't read the request")
+  }
+}
+
+fn not_allowed() -> Response(mist.ResponseData) {
   api_error(
     403,
-    "crushling only lets reads through to GitHub for now: GETs and GraphQL queries",
+    "crushling doesn't let agents do that on GitHub: reads go through, and so do comments, issues, labels, reactions, pull requests and reviews once the person allows writes; merging, refs, contents and settings never do",
   )
+}
+
+/// Whether an API write may go through, as the person once the thread is
+/// unlocked: comments, issues, labels, assignees, reactions, pull requests
+/// and reviews on a repository. Never merging, refs, contents or settings.
+@internal
+pub fn writable(method: http.Method, segments: List(String)) -> Bool {
+  case segments {
+    ["repos", _, _, ..rest] ->
+      case method, rest {
+        http.Post, ["issues"] | http.Post, ["pulls"] -> True
+        http.Patch, ["issues", n]
+        | http.Post, ["issues", n, "comments"]
+        | http.Post, ["issues", n, "labels"]
+        | http.Put, ["issues", n, "labels"]
+        | http.Delete, ["issues", n, "labels"]
+        | http.Delete, ["issues", n, "labels", _]
+        | http.Post, ["issues", n, "assignees"]
+        | http.Delete, ["issues", n, "assignees"]
+        | http.Post, ["issues", n, "reactions"]
+        | http.Patch, ["issues", "comments", n]
+        | http.Delete, ["issues", "comments", n]
+        | http.Post, ["issues", "comments", n, "reactions"]
+        | http.Patch, ["pulls", n]
+        | http.Post, ["pulls", n, "comments"]
+        | http.Post, ["pulls", n, "reviews"]
+        | http.Post, ["pulls", n, "requested_reviewers"]
+        | http.Delete, ["pulls", n, "requested_reviewers"]
+        | http.Post, ["pulls", "comments", n, "reactions"]
+        -> number(n)
+        http.Post, ["pulls", n, "reviews", id, "events"] ->
+          number(n) && number(id)
+        _, _ -> False
+      }
+    _ -> False
+  }
+}
+
+fn number(segment: String) -> Bool {
+  case int.parse(segment) {
+    Ok(n) -> n > 0 && int.to_string(n) == segment
+    Error(Nil) -> False
+  }
 }
 
 fn api_forward(
@@ -525,13 +617,25 @@ fn api_forward(
   key: String,
   access: Access,
   target: Option(Repo),
+  purpose: Purpose,
   body: Option(BitArray),
 ) -> Response(mist.ResponseData) {
   let path =
     req.path <> option.map(req.query, fn(q) { "?" <> q }) |> option.unwrap("")
-  let answer = fn(text) { api_error(404, text) }
+  // A read refused looks like GitHub's own 404 to gh; a write, a 403.
+  let answer = case purpose {
+    Read -> api_error(404, _)
+    _ -> api_error(403, _)
+  }
   let method = http.method_to_string(req.method)
-  use credential, deny <- reading(setup, key, access, target, Read, answer)
+  use credential, deny <- credentialed(
+    setup,
+    key,
+    access,
+    target,
+    purpose,
+    answer,
+  )
   let auth = case secret_of(credential) {
     Some(token) -> [#("authorization", "Bearer " <> token)]
     None -> []
@@ -543,13 +647,13 @@ fn api_forward(
   attempt(setup.api, req, method, path, headers, body, hooks, deny)
 }
 
-/// Make the request with the broker's credential. If GitHub refuses for
-/// want of something someone can give (a connection, the app on the repo's
-/// account), ask them in the thread and wait, then make it again: the
-/// agent's command takes longer rather than failing and having to be run
-/// again. `send` makes the request, turning GitHub's answer down with
-/// `deny` when it is such a refusal.
-fn reading(
+/// Make the request with the broker's credential. If it lacks something
+/// someone can give (a connection, the app on the repo's account, their
+/// say-so for writes), ask them in the thread and wait, then make it
+/// again: the agent's command takes longer rather than failing and having
+/// to be run again. `send` makes the request, turning GitHub's answer down
+/// with `deny` when it is such a refusal.
+fn credentialed(
   setup: Setup,
   key: String,
   access: Access,
@@ -560,11 +664,12 @@ fn reading(
 ) -> Response(mist.ResponseData) {
   let refuse = fn(need) { answer(refusal(purpose, need, target)) }
   // Each need is asked for once; met and refused again, the person's own
-  // access is what falls short.
+  // access is what falls short, or they turned the writes down.
   let wait_for = fn(need, asked, again) {
-    case list.contains(asked, need) {
-      True -> refuse(None)
-      False -> {
+    case list.contains(asked, need), need {
+      True, Unlock(..) -> answer(denied)
+      True, _ -> refuse(None)
+      False, _ -> {
         access.ask(need)
         case access.await(need, setup.wait_ms) {
           True -> again([need, ..asked])
@@ -602,144 +707,6 @@ fn resolve(
         relay.UpstreamRefused(why: need, ..) -> wait_for(need, asked, again)
       }
     }
-  }
-}
-
-/// Whether a GraphQL request only reads: no `mutation` or `subscription`
-/// anywhere outside strings and comments. GitHub's schema has no field by
-/// either name, so the only cost of so blunt a check is refusing an alias
-/// called that.
-@internal
-pub fn only_reads(body: BitArray) -> Bool {
-  let query = {
-    use text <- result.try(bit_array.to_string(body))
-    json.parse(text, decode.at(["query"], decode.string))
-    |> result.replace_error(Nil)
-  }
-  case query {
-    Error(Nil) -> False
-    Ok(query) ->
-      words(string.to_graphemes(query), [])
-      |> list.all(fn(word) { word != "mutation" && word != "subscription" })
-  }
-}
-
-/// The repository a GraphQL query reads, when it names exactly one: by
-/// `owner` and `name` (or `repo`) variables, as `gh` sends them, or by
-/// `repository(owner: "…", name: "…")` written into the query.
-pub fn graphql_target(body: BitArray) -> Option(Repo) {
-  let parsed = {
-    use text <- result.try(bit_array.to_string(body))
-    json.parse(text, {
-      use query <- decode.field("query", decode.string)
-      use variables <- decode.optional_field(
-        "variables",
-        [],
-        decode.dict(decode.string, decode.dynamic)
-          |> decode.map(fn(vars) {
-            dict.to_list(vars)
-            |> list.filter_map(fn(pair) {
-              decode.run(pair.1, decode.string)
-              |> result.map(fn(value) { #(pair.0, value) })
-            })
-          }),
-      )
-      decode.success(#(query, variables))
-    })
-    |> result.replace_error(Nil)
-  }
-  case parsed {
-    Error(Nil) -> None
-    Ok(#(query, variables)) -> {
-      let by_variables = {
-        use owner <- result.try(list.key_find(variables, "owner"))
-        use name <- result.try(
-          list.key_find(variables, "name")
-          |> result.lazy_or(fn() { list.key_find(variables, "repo") }),
-        )
-        repo.from_api_segments(owner, name)
-      }
-      let by_literal = {
-        use owner <- result.try(literal_argument(query, "owner"))
-        use name <- result.try(literal_argument(query, "name"))
-        repo.from_api_segments(owner, name)
-      }
-      result.or(by_variables, by_literal) |> option.from_result
-    }
-  }
-}
-
-/// The string given for argument `name` in `query`, as in `owner: "x"`,
-/// when it is given exactly once.
-fn literal_argument(query: String, name: String) -> Result(String, Nil) {
-  let squashed = string.replace(query, " ", "")
-  case string.split(squashed, name <> ":\"") {
-    [_, rest] ->
-      string.split_once(rest, "\"") |> result.map(fn(pair) { pair.0 })
-    _ -> Error(Nil)
-  }
-}
-
-/// The names in a GraphQL document, skipping strings and comments.
-fn words(chars: List(String), found: List(String)) -> List(String) {
-  case chars {
-    [] -> found
-    ["#", ..rest] -> words(skip_line(rest), found)
-    ["\"", "\"", "\"", ..rest] -> words(skip_block(rest), found)
-    ["\"", ..rest] -> words(skip_string(rest), found)
-    [c, ..rest] ->
-      case is_name(c) {
-        True -> name(rest, c, found)
-        False -> words(rest, found)
-      }
-  }
-}
-
-fn name(
-  chars: List(String),
-  word: String,
-  found: List(String),
-) -> List(String) {
-  case chars {
-    [c, ..rest] ->
-      case is_name(c) {
-        True -> name(rest, word <> c, found)
-        False -> words(chars, [word, ..found])
-      }
-    [] -> [word, ..found]
-  }
-}
-
-fn is_name(c: String) -> Bool {
-  string.contains(
-    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_",
-    c,
-  )
-}
-
-fn skip_line(chars: List(String)) -> List(String) {
-  case chars {
-    [] -> []
-    ["\n", ..rest] | ["\r", ..rest] -> rest
-    [_, ..rest] -> skip_line(rest)
-  }
-}
-
-fn skip_string(chars: List(String)) -> List(String) {
-  case chars {
-    [] -> []
-    ["\\", _, ..rest] -> skip_string(rest)
-    ["\"", ..rest] -> rest
-    [_, ..rest] -> skip_string(rest)
-  }
-}
-
-fn skip_block(chars: List(String)) -> List(String) {
-  case chars {
-    [] -> []
-    ["\\", "\"", "\"", "\"", ..rest] -> skip_block(rest)
-    ["\"", "\"", "\"", ..rest] -> rest
-    [_, ..rest] -> skip_block(rest)
   }
 }
 

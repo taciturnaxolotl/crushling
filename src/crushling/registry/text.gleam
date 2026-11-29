@@ -34,6 +34,8 @@ pub const no_code_channel = "_There's no code channel to wrap up._"
 
 pub const card_expired = "_This card has expired; `/pr` posts a new one._"
 
+pub const ask_expired = "_This ask has expired._"
+
 pub const github_not_set_up = "_GitHub isn't set up for this crushling._"
 
 pub const connect_first =
