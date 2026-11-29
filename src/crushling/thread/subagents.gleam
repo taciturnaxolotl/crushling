@@ -362,10 +362,6 @@ pub fn rows(
       Error(Nil) -> task
       Ok(sub) -> {
         let #(who, scope) = name(sub)
-        let latest =
-          list.last(sub.run.tools)
-          |> result.map(render.tool_title)
-          |> result.unwrap("Starting")
         render.Task(
           ..task,
           title: who <> ": " <> scope,
@@ -376,8 +372,11 @@ pub fn rows(
             False, True -> render.Complete
             True, _ -> render.run_status(sub.run)
           },
+          // Slack adds a streamed task's details to what it showed before
+          // rather than replacing them, so they change at most once: empty
+          // while it works, then how it went.
           details: case sub.done, ended {
-            False, False -> latest
+            False, False -> ""
             False, True -> "Still working; reports back when done"
             True, _ -> outcome(sub)
           },
