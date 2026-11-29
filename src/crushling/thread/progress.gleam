@@ -1,7 +1,6 @@
 //// Showing a turn in Slack as it goes, and ending its reply.
 
 import crushling/render
-import crushling/run
 import crushling/sink.{type Sink}
 import crushling/sys
 import crushling/thread/subagents.{type Subagents}
@@ -23,27 +22,36 @@ const max_patch_bytes = 400_000
 
 /// Show the turn as it goes: what the agent has said, and its steps.
 ///
-/// While subagents are still out, what the agent says is only it waiting
-/// for them ("both reports will wake me"), so the reply holds its steps
-/// alone; and a turn crush started to read one report, with others still
-/// to come, isn't shown at all. The answer comes with the last report.
+/// While dispatched subagents are still out, what the agent says is only it
+/// waiting for them ("both reports will wake me"), so the reply holds its
+/// steps alone; and a turn crush started to read one report, with others
+/// still to come, isn't shown at all. The answer comes with the last report.
 pub fn show(place: Place, current: Turn) -> Turn {
-  let waiting = subagents.running(place.subs)
+  draw(place, current, render.Live)
+}
+
+fn draw(place: Place, current: Turn, mode: render.Mode) -> Turn {
+  let waiting = subagents.awaited(place.subs)
   case waiting && !turn.solicited(current) && turn.reply(current) == None {
     True -> current
-    False -> show_now(place, current, waiting)
+    False -> draw_now(place, current, waiting, mode)
   }
 }
 
-fn show_now(place: Place, current: Turn, waiting: Bool) -> Turn {
+fn draw_now(
+  place: Place,
+  current: Turn,
+  waiting: Bool,
+  mode: render.Mode,
+) -> Turn {
   let text = case waiting {
     True -> ""
     False -> turn.said(current)
   }
   let steps =
-    render.all_tasks(current.run, place.root)
-    |> list.drop(current.steps_shown)
-    |> subagents.rows(place.subs, _, run.is_done(current.run))
+    render.all_tasks(current.run, place.root, mode)
+    |> turn.steps(current, _)
+    |> subagents.rows(place.subs, _, mode)
   case turn.reply(current), text, steps {
     None, "", [] -> current
     shown, _, _ -> {
@@ -53,7 +61,7 @@ fn show_now(place: Place, current: Turn, waiting: Bool) -> Turn {
       }
       let title = case steps {
         [] -> ""
-        _ -> render.progress_title(current.run)
+        _ -> render.progress_title(current.run, list.length(steps), mode)
       }
       reply.show(text, steps, title)
       turn.streaming(current, reply)
@@ -64,26 +72,35 @@ fn show_now(place: Place, current: Turn, waiting: Bool) -> Turn {
 /// End an open reply with what it has, and `note`.
 pub fn close(place: Place, current: Turn, note: String) -> Nil {
   case turn.reply(current) {
-    Some(_) ->
-      case turn.reply(show(place, current)) {
-        Some(reply) -> {
-          let _ = reply.finish(note)
-          Nil
-        }
-        None -> Nil
-      }
+    Some(_) -> {
+      let _ = finish(place, current, note)
+      Nil
+    }
     None -> Nil
   }
+}
+
+/// Cut the reply short mid-run, for a progress update or a move: show what
+/// is pending (opening a reply if need be), end it with `note`, and carry on
+/// in a new reply after it. With no reply, `note` is posted on its own.
+pub fn cut(place: Place, current: Turn, note: String) -> Turn {
+  let _ = finish(place, current, note)
+  turn.cut(current)
 }
 
 /// End the turn's reply with its closing line, posted on its own when there
 /// was no reply. Returns the last message's ts, or "".
 pub fn end(place: Place, current: Turn) -> String {
-  let closing = turn.closing(current)
-  case turn.reply(show(place, current)), closing {
-    Some(reply), _ -> reply.finish(closing) |> list.last |> result.unwrap("")
+  finish(place, current, turn.closing(current))
+}
+
+/// Draw the reply one last time and end it with `note`; with no reply, post
+/// `note` on its own. Returns the last message's ts, or "".
+fn finish(place: Place, current: Turn, note: String) -> String {
+  case turn.reply(draw(place, current, render.Final)), note {
+    Some(reply), _ -> reply.finish(note) |> list.last |> result.unwrap("")
     None, "" -> ""
-    None, closing -> place.sink.post(closing) |> result.unwrap("")
+    None, note -> place.sink.post(note) |> result.unwrap("")
   }
 }
 

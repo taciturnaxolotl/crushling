@@ -59,14 +59,27 @@ pub type Event {
   Sweep
   /// A PR card was opened; forget it.
   PrSettled(card_ts: String)
-  /// Ask `user`, in thread `key`, for what a GitHub request needs.
-  GitHubNudgeTo(key: String, user: String, need: broker.Need)
-  /// Thread `key`'s ask for `need` went up as the message at `ts`.
-  GitHubAskPosted(key: String, need: String, channel: String, ts: String)
+  /// Ask, in thread `key`, for what a GitHub request needs.
+  GitHubNudge(key: String, need: broker.Need)
+  /// Thread `key`'s ask numbered `ref` went up as the message at `ts`, "" if it couldn't.
+  GitHubAskPosted(
+    key: String,
+    asking: broker.Asking,
+    ref: Int,
+    channel: String,
+    ts: String,
+  )
   /// Thread `key`'s `need` was met: its ask goes.
   GitHubAskMet(key: String, need: broker.Need)
   /// A join finishing, or a grant's timer, for thread `key`.
   TailnetLater(key: String, event: tailnet.Event)
+}
+
+/// A GitHub ask in a thread: posting, numbered so a stale post is known, or up.
+pub type Ask {
+  /// Since `since` (monotonic ms); `ref` is drawn from `ticks`.
+  Posting(channel: String, ref: Int, since: Int)
+  Posted(channel: String, ts: String)
 }
 
 pub type State(msg) {
@@ -86,7 +99,7 @@ pub type State(msg) {
     seen: List(String),
     /// Numbers each launch, so a superseded one is recognised.
     launches: Int,
-    /// Numbers each idle check, so a stale one is recognised.
+    /// Numbers each idle check and GitHub ask, so a stale one is recognised.
     ticks: Int,
     lifecycle: shutdown.Lifecycle,
     /// Agents the launcher couldn't stop: their sandboxes may still run, so shutdown reports them.
@@ -102,9 +115,8 @@ pub type State(msg) {
     home: Subject(publisher.Message),
     /// Whose GitHub credentials a request uses.
     broker: Broker,
-    /// The GitHub asks up in threads, by thread key and need, with their
-    /// channel and ts ("" while it posts).
-    asks: Dict(#(String, String), #(String, String)),
+    /// The GitHub asks up in threads, by thread key and what they ask for.
+    asks: Dict(#(String, broker.Asking), Ask),
     /// PR cards awaiting a press, by ts; lost on restart, when `/pr` posts a new one.
     proposals: Dict(String, #(String, pr.Proposal)),
   )

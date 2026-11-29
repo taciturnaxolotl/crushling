@@ -24,7 +24,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
-import gleam/string
 
 /// The GitHub App people connect through, and its own key when known.
 pub type GitHub {
@@ -55,6 +54,21 @@ pub type Need {
   Unavailable(reason: String)
 }
 
+/// What an ask is for: a thread has at most one up for each.
+pub type Asking {
+  Connecting
+  Installing(repo: Repo)
+}
+
+/// What `need` asks for, if anyone can give it.
+pub fn asking(need: Need) -> Result(Asking, Nil) {
+  case need {
+    Connect(..) -> Ok(Connecting)
+    Install(repo:) -> Ok(Installing(repo))
+    Unavailable(..) -> Error(Nil)
+  }
+}
+
 pub type Setup {
   Setup(
     store: Store,
@@ -64,9 +78,9 @@ pub type Setup {
     connect: Subject(connect.Message),
     /// The Slack user thread `key`'s agent works for, "" for nobody.
     requester: fn(String) -> Result(String, String),
-    /// Ask `user`, in thread `key`, for what a request needs.
-    ask: fn(String, String, Need) -> Nil,
-    /// Thread `key`'s `need` was met: its ask has done its job.
+    /// Ask, publicly in thread `key`, for what a request needs.
+    ask: fn(String, Need) -> Nil,
+    /// Thread `key`'s asked `need` was met: its ask has done its job.
     met: fn(String, Need) -> Nil,
     /// How often an awaited install is looked for.
     install_poll_ms: Int,
@@ -100,9 +114,19 @@ type Person =
   Result(Option(#(String, String)), String)
 
 type Waited {
-  /// A connection for thread `key`: `user`'s, or a stand-in's.
-  ForConnection(key: String, user: String)
+  /// A connection for thread `key`'s `requester`: theirs, or a stand-in's.
+  ForConnection(key: String, requester: String)
   ForInstall(repo: Repo)
+}
+
+/// Someone who connected from a thread's ask, for that ask's requester.
+type StandIn {
+  StandIn(requester: String, user: String)
+}
+
+/// An ask that is up, for whom, and what it asked.
+type Asked {
+  Asked(requester: String, need: Need)
 }
 
 type Refreshed {
@@ -114,17 +138,19 @@ type Refreshed {
 }
 
 type Message {
-  PersonOf(user: String, reply: Subject(Person))
+  /// `user`'s token; for thread `key`, its stand-in's when it applies.
+  PersonOf(key: Option(String), user: String, reply: Subject(Person))
   RefreshDone(user: String, outcome: Refreshed)
   RefresherDown(process.Down)
   Wait(waited: Waited, reply: Subject(Nil))
   Unwait(waited: Waited, reply: Subject(Nil))
   Changed(connect.Event)
   InstallSeen(repo: Repo)
-  /// `user` pressed Connect on thread `key`'s ask: once connected, the
-  /// thread's requests go as them.
+  Ask(key: String, requester: String, need: Need)
+  /// `user` pressed Connect on thread `key`'s ask.
   Vouch(key: String, user: String)
-  ActingFor(key: String, requester: String, reply: Subject(String))
+  /// `user` stands in for `requester` in thread `key`.
+  Stood(key: String, requester: String, user: String)
   Forget(key: String)
 }
 
@@ -136,13 +162,13 @@ type State {
     refreshing: Dict(String, List(Subject(Person))),
     refreshers: Dict(Pid, String),
     /// Requests awaiting a need, by what they wait on.
-    waiters: Dict(String, List(Subject(Nil))),
+    waiters: Dict(Waited, List(Subject(Nil))),
     /// One process per awaited install, looking for it.
-    watchers: Dict(String, Pid),
+    watchers: Dict(Repo, Pid),
     /// Who a thread's requests go as instead of its requester, by key.
-    stand_ins: Dict(String, String),
-    /// Threads each person vouched for, until they are connected.
-    vouched: Dict(String, List(String)),
+    stand_ins: Dict(String, StandIn),
+    /// The asks up, by thread key and what they ask for.
+    asked: Dict(#(String, Asking), Asked),
   )
 }
 
@@ -158,7 +184,7 @@ pub fn start(setup: Setup) -> Result(Broker, actor.StartError) {
       waiters: dict.new(),
       watchers: dict.new(),
       stand_ins: dict.new(),
-      vouched: dict.new(),
+      asked: dict.new(),
     )
     |> actor.initialised
     |> actor.selecting(
@@ -184,8 +210,18 @@ pub fn credential(
   repo: Option(Repo),
   purpose: Purpose,
 ) -> Result(Credential, Need) {
+  credential_of(broker, key, person(broker, None, requester), repo, purpose)
+}
+
+fn credential_of(
+  broker: Broker,
+  key: String,
+  person: Person,
+  repo: Option(Repo),
+  purpose: Purpose,
+) -> Result(Credential, Need) {
   use person <- result.try(
-    person(broker, requester)
+    person
     |> result.map_error(fn(reason) {
       sys.warn("crushling: GitHub for " <> key <> ": " <> reason)
       Unavailable(reason)
@@ -272,55 +308,40 @@ pub fn thread(broker: Broker, key: String) -> Result(Access, String) {
   use requester <- result.map(broker.setup.requester(key))
   Access(
     credential: fn(repo, purpose) {
-      credential(broker, key, acting(broker, key, requester), repo, purpose)
+      let person = person(broker, Some(key), requester)
+      credential_of(broker, key, person, repo, purpose)
     },
     refused: fn(credential, repo) { refused(broker, credential, repo) },
-    ask: fn(need) {
-      case requester {
-        "" -> Nil
-        user -> broker.setup.ask(key, user, need)
-      }
-    },
+    ask: fn(need) { process.send(broker.subject, Ask(key, requester, need)) },
     await: fn(need, timeout_ms) {
-      let met = await_for(broker, key, requester, need, timeout_ms)
-      case met {
-        True -> broker.setup.met(key, need)
-        False -> Nil
-      }
-      met
+      await_for(broker, key, requester, need, timeout_ms)
     },
   )
 }
 
 /// Let `user`, who pressed Connect on thread `key`'s ask, stand in for its
-/// requester once they're connected.
+/// requester while they're connected.
 pub fn vouch(broker: Broker, key: String, user: String) -> Nil {
   process.send(broker.subject, Vouch(key, user))
 }
 
-/// Forget who thread `key` goes as: its agent stopped.
+/// Forget thread `key`'s stand-in and asks: its agent stopped.
 pub fn forget(broker: Broker, key: String) -> Nil {
   process.send(broker.subject, Forget(key))
-}
-
-/// Who thread `key`'s requests go as: its stand-in, else `requester`.
-fn acting(broker: Broker, key: String, requester: String) -> String {
-  let reply = process.new_subject()
-  process.send(broker.subject, ActingFor(key, requester, reply))
-  process.receive(reply, person_ms) |> result.unwrap(requester)
 }
 
 fn app_of(broker: Broker) -> Option(App) {
   broker.setup.github |> option.then(fn(github) { github.app })
 }
 
-/// A person's login and current token, None when they haven't connected.
-fn person(broker: Broker, user: String) -> Person {
-  case user, broker.setup.github {
-    "", _ | _, None -> Ok(None)
-    user, Some(_) -> {
+/// A person's login and current token, None when they haven't connected;
+/// for thread `key`, its stand-in's instead when one applies.
+fn person(broker: Broker, key: Option(String), user: String) -> Person {
+  case key, user, broker.setup.github {
+    _, _, None | None, "", _ -> Ok(None)
+    _, _, Some(_) -> {
       let reply = process.new_subject()
-      process.send(broker.subject, PersonOf(user, reply))
+      process.send(broker.subject, PersonOf(key, user, reply))
       process.receive(reply, person_ms)
       |> result.unwrap(Error("GitHub took too long"))
     }
@@ -329,7 +350,19 @@ fn person(broker: Broker, user: String) -> Person {
 
 fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   actor.continue(case message {
-    PersonOf(user, reply) -> person_of(state, user, reply)
+    PersonOf(key, user, reply) -> {
+      let user = case key {
+        Some(key) -> acting(state, key, user)
+        None -> user
+      }
+      case user {
+        "" -> {
+          process.send(reply, Ok(None))
+          state
+        }
+        user -> person_of(state, user, reply)
+      }
+    }
     RefreshDone(user, outcome) -> {
       let waiting = dict.get(state.refreshing, user) |> result.unwrap([])
       let state =
@@ -375,66 +408,64 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     RefresherDown(_) -> state
     Wait(waited, reply) -> wait(state, waited, reply)
     Unwait(waited, reply) -> {
-      let named = waited_name(waited)
       let left =
-        dict.get(state.waiters, named)
+        dict.get(state.waiters, waited)
         |> result.unwrap([])
         |> list.filter(fn(other) { other != reply })
-      settle_waiters(state, named, left)
+      settle_waiters(state, waited, left)
     }
     Changed(connect.ConnectionChanged(user:, ..)) ->
       case connected(state, user) {
         False -> state
-        True -> {
-          // Threads they vouched for go as them now.
-          let keys = dict.get(state.vouched, user) |> result.unwrap([])
-          let state =
-            list.fold(
-              keys,
-              State(..state, vouched: dict.delete(state.vouched, user)),
-              fn(state, key) { stand_in(state, key, user) },
-            )
-          wake_matching(state, fn(waited) {
-            case waited {
-              ForConnection(user: waiting_on, ..) -> waiting_on == user
-              ForInstall(..) -> False
-            }
+        True ->
+          connections_met(state, fn(key, requester) {
+            requester == user
+            || dict.get(state.stand_ins, key) == Ok(StandIn(requester, user))
           })
-        }
       }
-    Vouch(key, user) ->
-      case connected(state, user) {
-        True -> stand_in(state, key, user)
-        False -> {
-          let keys = dict.get(state.vouched, user) |> result.unwrap([])
+    Ask(key, requester, need) ->
+      case asking(need) {
+        Error(Nil) -> state
+        Ok(asking) -> {
+          state.setup.ask(key, need)
           State(
             ..state,
-            vouched: dict.insert(state.vouched, user, [
-              key,
-              ..list.filter(keys, fn(k) { k != key })
-            ]),
+            asked: dict.insert(
+              state.asked,
+              #(key, asking),
+              Asked(requester, need),
+            ),
           )
         }
       }
-    ActingFor(key, requester, reply) -> {
-      process.send(
-        reply,
-        dict.get(state.stand_ins, key) |> result.unwrap(requester),
-      )
-      state
-    }
+    Vouch(key, user) ->
+      case dict.get(state.asked, #(key, Connecting)) {
+        Ok(Asked(requester:, ..)) -> stood(state, key, requester, user)
+        // No connection ask up: whose the thread is now is looked up.
+        Error(Nil) -> {
+          let State(setup:, self:, ..) = state
+          process.spawn_unlinked(fn() {
+            case setup.requester(key) {
+              Ok(requester) -> process.send(self, Stood(key, requester, user))
+              Error(reason) ->
+                sys.warn("crushling: standing in for " <> key <> ": " <> reason)
+            }
+          })
+          state
+        }
+      }
+    Stood(key, requester, user) -> stood(state, key, requester, user)
     Forget(key) ->
       State(
         ..state,
         stand_ins: dict.delete(state.stand_ins, key),
-        vouched: dict.map_values(state.vouched, fn(_, keys) {
-          list.filter(keys, fn(k) { k != key })
-        }),
+        asked: dict.filter(state.asked, fn(asked, _) { asked.0 != key }),
       )
     InstallSeen(repo) -> {
-      let named = waited_name(ForInstall(repo))
-      let state = State(..state, watchers: dict.delete(state.watchers, named))
-      wake(state, named, dict.get(state.waiters, named) |> result.unwrap([]))
+      let state = State(..state, watchers: dict.delete(state.watchers, repo))
+      let waited = ForInstall(repo)
+      wake(state, waited, dict.get(state.waiters, waited) |> result.unwrap([]))
+      |> meet(fn(_, asking, _) { asking == Installing(repo) })
     }
   })
 }
@@ -546,51 +577,67 @@ fn lapse(state: State, user: String, why: String, connected_at: Int) -> Nil {
 }
 
 fn connected(state: State, user: String) -> Bool {
-  case accounts.get(state.setup.store, state.setup.team, user) {
-    Ok(Some(_)) -> True
-    _ -> False
+  case user {
+    "" -> False
+    user ->
+      case accounts.get(state.setup.store, state.setup.team, user) {
+        Ok(Some(_)) -> True
+        _ -> False
+      }
   }
 }
 
-fn waited_name(waited: Waited) -> String {
-  case waited {
-    ForConnection(key:, user:) -> "connect:" <> key <> ":" <> user
-    ForInstall(repo) -> "install:" <> repo.key(repo)
+/// Who thread `key`'s requests for `requester` go as: its stand-in for
+/// them while connected, else `requester`.
+fn acting(state: State, key: String, requester: String) -> String {
+  case dict.get(state.stand_ins, key) {
+    Ok(StandIn(requester: stood_for, user:)) if stood_for == requester ->
+      case connected(state, user) {
+        True -> user
+        False -> requester
+      }
+    _ -> requester
   }
+}
+
+/// Whether thread `key`'s `requester` has a connection, theirs or a
+/// stand-in's.
+fn connection_met(state: State, key: String, requester: String) -> Bool {
+  connected(state, requester) || acting(state, key, requester) != requester
 }
 
 fn wait(state: State, waited: Waited, reply: Subject(Nil)) -> State {
-  let named = waited_name(waited)
-  let waiting = dict.get(state.waiters, named) |> result.unwrap([])
+  let waiting = dict.get(state.waiters, waited) |> result.unwrap([])
   case waited {
-    // Connected between being refused and waiting, or someone stood in:
-    // nothing to wait for.
-    ForConnection(key:, user:) ->
-      case connected(state, user) || dict.has_key(state.stand_ins, key) {
+    // Connected between being refused and waiting: nothing to wait for.
+    ForConnection(key:, requester:) ->
+      case connection_met(state, key, requester) {
         True -> {
           process.send(reply, Nil)
-          state
+          meet(state, fn(asked_key, asking, asked_for) {
+            asked_key == key && asking == Connecting && asked_for == requester
+          })
         }
         False ->
           State(
             ..state,
-            waiters: dict.insert(state.waiters, named, [reply, ..waiting]),
+            waiters: dict.insert(state.waiters, waited, [reply, ..waiting]),
           )
       }
     ForInstall(repo) -> {
-      let watchers = case dict.get(state.watchers, named), app_of_setup(state) {
+      let watchers = case dict.get(state.watchers, repo), app_of_setup(state) {
         Ok(_), _ | _, None -> state.watchers
         Error(Nil), Some(app) ->
           dict.insert(
             state.watchers,
-            named,
+            repo,
             watch(app, repo, state.self, state.setup.install_poll_ms),
           )
       }
       State(
         ..state,
         watchers:,
-        waiters: dict.insert(state.waiters, named, [reply, ..waiting]),
+        waiters: dict.insert(state.waiters, waited, [reply, ..waiting]),
       )
     }
   }
@@ -613,74 +660,82 @@ fn watching(app: App, repo: Repo, broker: Subject(Message), every_ms: Int) {
   }
 }
 
-fn wake(state: State, named: String, waiting: List(Subject(Nil))) -> State {
+fn wake(state: State, waited: Waited, waiting: List(Subject(Nil))) -> State {
   list.each(waiting, process.send(_, Nil))
-  settle_waiters(state, named, [])
+  settle_waiters(state, waited, [])
 }
 
-/// Keep who still waits on `named`; with nobody left, stop looking.
+/// Keep who still waits on `waited`; with nobody left, stop looking.
 fn settle_waiters(
   state: State,
-  named: String,
+  waited: Waited,
   left: List(Subject(Nil)),
 ) -> State {
-  case left {
-    [] -> {
-      case dict.get(state.watchers, named) {
+  case left, waited {
+    [], ForInstall(repo) -> {
+      case dict.get(state.watchers, repo) {
         Ok(watcher) -> process.kill(watcher)
         Error(Nil) -> Nil
       }
       State(
         ..state,
-        waiters: dict.delete(state.waiters, named),
-        watchers: dict.delete(state.watchers, named),
+        waiters: dict.delete(state.waiters, waited),
+        watchers: dict.delete(state.watchers, repo),
       )
     }
-    left -> State(..state, waiters: dict.insert(state.waiters, named, left))
+    [], ForConnection(..) ->
+      State(..state, waiters: dict.delete(state.waiters, waited))
+    left, _ -> State(..state, waiters: dict.insert(state.waiters, waited, left))
   }
 }
 
-/// Thread `key`'s requests go as `user` from now on; whoever waited on a
-/// connection for it goes ahead.
-fn stand_in(state: State, key: String, user: String) -> State {
-  let state = State(..state, stand_ins: dict.insert(state.stand_ins, key, user))
-  wake_matching(state, fn(waited) {
-    case waited {
-      ForConnection(key: waiting_for, ..) -> waiting_for == key
-      ForInstall(..) -> False
-    }
-  })
+/// `user` stands in for `requester` in thread `key`; if they're connected,
+/// whoever waited on a connection for it goes ahead.
+fn stood(state: State, key: String, requester: String, user: String) -> State {
+  let state =
+    State(
+      ..state,
+      stand_ins: dict.insert(state.stand_ins, key, StandIn(requester, user)),
+    )
+  case connected(state, user) {
+    False -> state
+    True ->
+      connections_met(state, fn(waiting_key, waiting_for) {
+        waiting_key == key && waiting_for == requester
+      })
+  }
 }
 
-/// Wake everyone whose wait `matches`.
-fn wake_matching(state: State, matches: fn(Waited) -> Bool) -> State {
-  dict.fold(state.waiters, state, fn(state, named, waiting) {
-    case parse_waited(named) {
-      Ok(waited) ->
-        case matches(waited) {
-          True -> wake(state, named, waiting)
+/// Wake the connection waits, and meet the connection asks, that `met`
+/// says are met, by thread key and requester.
+fn connections_met(state: State, met: fn(String, String) -> Bool) -> State {
+  dict.fold(state.waiters, state, fn(state, waited, waiting) {
+    case waited {
+      ForConnection(key:, requester:) ->
+        case met(key, requester) {
+          True -> wake(state, waited, waiting)
           False -> state
         }
-      Error(Nil) -> state
+      ForInstall(..) -> state
     }
+  })
+  |> meet(fn(key, asking, requester) {
+    asking == Connecting && met(key, requester)
   })
 }
 
-/// A connection wait from its name; installs aren't woken this way.
-fn parse_waited(named: String) -> Result(Waited, Nil) {
-  case named {
-    "connect:" <> rest -> {
-      use #(key, user) <- result.map(split_last(rest, ":"))
-      ForConnection(key:, user:)
-    }
-    _ -> Error(Nil)
-  }
-}
-
-fn split_last(text: String, on: String) -> Result(#(String, String), Nil) {
-  case string.split(text, on) |> list.reverse {
-    [last, ..rest] if rest != [] ->
-      Ok(#(string.join(list.reverse(rest), on), last))
-    _ -> Error(Nil)
-  }
+/// Tell of every ask `matches` picks, by thread key, what it asks and for
+/// whom, that it was met, and forget it.
+fn meet(state: State, matches: fn(String, Asking, String) -> Bool) -> State {
+  let #(met, left) =
+    dict.to_list(state.asked)
+    |> list.partition(fn(pair) {
+      let #(#(key, asking), Asked(requester:, ..)) = pair
+      matches(key, asking, requester)
+    })
+  list.each(met, fn(pair) {
+    let #(#(key, _), Asked(need:, ..)) = pair
+    state.setup.met(key, need)
+  })
+  State(..state, asked: dict.from_list(left))
 }

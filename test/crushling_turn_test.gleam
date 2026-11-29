@@ -86,7 +86,7 @@ pub fn moved_leaves_out_what_was_said_test() {
   let reply = sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_) { [] })
   let t = turn.streaming(t, reply)
   let assert Some(_) = turn.reply(t)
-  let t = turn.moved(t)
+  let t = turn.cut(t)
   let assert None = turn.reply(t)
   let assert "" = turn.said(t)
 }
@@ -113,8 +113,10 @@ pub fn a_progress_update_splits_the_reply_test() {
     asked(0)
     |> turn.observe(said("m0", "Looking for the branch."), 1)
     |> turn.observe(calls_tool(), 2)
-    |> turn.split
-  let assert 1 = t.steps_shown
+    |> turn.cut
+  let assert turn.NotShown(turn.Mark(text: "Looking for the branch.", steps: 1)) =
+    t.shown
+  let assert [] = turn.steps(t, ["c1"])
   let assert None = turn.reply(t)
   // What was said before the update isn't said again after it.
   let t =

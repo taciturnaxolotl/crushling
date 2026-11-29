@@ -6,13 +6,15 @@ import crushling/conversation.{Conversation}
 import crushling/github/broker
 import crushling/github/connect
 import crushling/github/nudge
-import crushling/github/repo
 import crushling/home/publisher
 import crushling/pr
-import crushling/registry/core.{type State, GitHubAskPosted, PrSettled, State}
+import crushling/registry/core.{
+  type State, GitHubAskPosted, Posted, Posting, PrSettled, State,
+}
 import crushling/registry/entry.{Entry, Live}
 import crushling/registry/text
 import crushling/slack/workspace
+import crushling/sys
 import crushling/thread
 import gleam/dict
 import gleam/erlang/process.{type Subject}
@@ -23,6 +25,9 @@ import gleam/set
 
 /// How long the thread may take to say whose it is.
 pub const requester_ms = 5000
+
+/// How long an ask may take to post before it is asked again.
+const ask_post_ms = 60_000
 
 /// What someone asked of the App Home or `!github`.
 pub type HomeAsk {
@@ -155,22 +160,18 @@ pub fn press(
 
 /// Ask in thread `key`, publicly, for what its GitHub request needs: one
 /// card per need, which anyone who may use crushling can press, and which
-/// goes once the need is met. `user` is whose request it was.
-pub fn nudge(
-  state: State(msg),
-  key: String,
-  _user: String,
-  need: broker.Need,
-) -> State(msg) {
-  case need_name(need), dict.get(state.threads, key) {
-    Ok(name), Ok(entry) ->
-      case dict.has_key(state.asks, #(key, name)) {
+/// goes once the need is met.
+pub fn nudge(state: State(msg), key: String, need: broker.Need) -> State(msg) {
+  case broker.asking(need), dict.get(state.threads, key) {
+    Ok(asking), Ok(entry) ->
+      case asked(state, key, asking) {
         True -> state
         False -> {
           let workspace = state.config.workspace
           let broker = state.broker
           let tell = core.teller(state)
           let #(channel, thread_ts) = #(entry.channel, entry.thread_ts)
+          let ref = state.ticks + 1
           process.spawn_unlinked(fn() {
             let ask = case need {
               broker.Connect(repo:) ->
@@ -192,11 +193,16 @@ pub fn nudge(
                 |> result.unwrap("")
               None -> ""
             }
-            tell(GitHubAskPosted(key, name, channel, posted))
+            tell(GitHubAskPosted(key, asking, ref, channel, posted))
           })
           State(
             ..state,
-            asks: dict.insert(state.asks, #(key, name), #(channel, "")),
+            ticks: ref,
+            asks: dict.insert(
+              state.asks,
+              #(key, asking),
+              Posting(channel, ref, sys.monotonic_ms()),
+            ),
           )
         }
       }
@@ -204,39 +210,49 @@ pub fn nudge(
   }
 }
 
-/// A thread's ask went up as `ts` ("" if it couldn't): remember it, or
-/// forget it so the next request asks again.
+/// Whether thread `key` has an ask for `asking` up, or posting; a post that
+/// never answered is taken for gone.
+fn asked(state: State(msg), key: String, asking: broker.Asking) -> Bool {
+  case dict.get(state.asks, #(key, asking)) {
+    Ok(Posted(..)) -> True
+    Ok(Posting(since:, ..)) -> sys.monotonic_ms() - since < ask_post_ms
+    Error(Nil) -> False
+  }
+}
+
+/// A thread's ask numbered `ref` went up as `ts` ("" if it couldn't):
+/// remember it, or forget it so the next request asks again. A post that
+/// isn't the one awaited has nothing left to ask, and goes.
 pub fn ask_posted(
   state: State(msg),
   key: String,
-  name: String,
+  asking: broker.Asking,
+  ref: Int,
   channel: String,
   ts: String,
 ) -> State(msg) {
-  case ts, dict.get(state.asks, #(key, name)) {
-    "", _ -> State(..state, asks: dict.delete(state.asks, #(key, name)))
-    _, Ok(_) ->
-      State(
-        ..state,
-        asks: dict.insert(state.asks, #(key, name), #(channel, ts)),
-      )
-    // Met while it posted: it has nothing left to ask.
-    _, Error(Nil) -> {
+  let asked = #(key, asking)
+  case dict.get(state.asks, asked), ts {
+    Ok(Posting(ref: posting, ..)), "" if posting == ref ->
+      State(..state, asks: dict.delete(state.asks, asked))
+    Ok(Posting(ref: posting, ..)), ts if posting == ref ->
+      State(..state, asks: dict.insert(state.asks, asked, Posted(channel, ts)))
+    _, "" -> state
+    _, ts -> {
       workspace.delete_later(state.config.workspace, channel, ts)
       state
     }
   }
 }
 
-/// Thread `key`'s `need` was met: its card goes. A connection met by a
-/// stand-in also clears the thread's install asks it no longer blocks on.
+/// Thread `key`'s `need` was met: its card goes.
 pub fn ask_met(
   state: State(msg),
   key: String,
   need: broker.Need,
 ) -> State(msg) {
-  case need_name(need) {
-    Ok(name) -> clear_ask(state, key, name)
+  case broker.asking(need) {
+    Ok(asking) -> clear_ask(state, #(key, asking))
     Error(Nil) -> state
   }
 }
@@ -245,24 +261,17 @@ pub fn ask_met(
 pub fn clear_asks(state: State(msg), key: String) -> State(msg) {
   dict.keys(state.asks)
   |> list.filter(fn(asked) { asked.0 == key })
-  |> list.fold(state, fn(state, asked) { clear_ask(state, key, asked.1) })
+  |> list.fold(state, clear_ask)
 }
 
-fn clear_ask(state: State(msg), key: String, name: String) -> State(msg) {
-  case dict.get(state.asks, #(key, name)) {
-    Ok(#(channel, ts)) if ts != "" ->
+fn clear_ask(state: State(msg), asked: #(String, broker.Asking)) -> State(msg) {
+  case dict.get(state.asks, asked) {
+    Ok(Posted(channel:, ts:)) ->
       workspace.delete_later(state.config.workspace, channel, ts)
+    // A post still going up is deleted when it answers.
     _ -> Nil
   }
-  State(..state, asks: dict.delete(state.asks, #(key, name)))
-}
-
-fn need_name(need: broker.Need) -> Result(String, Nil) {
-  case need {
-    broker.Connect(..) -> Ok("connect")
-    broker.Install(repo:) -> Ok("install:" <> repo.key(repo))
-    broker.Unavailable(..) -> Error(Nil)
-  }
+  State(..state, asks: dict.delete(state.asks, asked))
 }
 
 /// Who thread `key`'s agent works for, "" for nobody; answered off the

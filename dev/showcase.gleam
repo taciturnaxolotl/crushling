@@ -261,34 +261,30 @@ fn samples(channel: String) -> List(Sample) {
     bk(
       "B11",
       "subagent report in parent",
-      say.subagent_report(
-        "Jan",
-        "Gemini subscription sign-in research",
-        False,
-        say.subagent_outcome(render.Complete, False, 29, 240_000),
-        sample_report,
-        "https://slack.com/archives/" <> channel,
-      ),
+      say.subagent_report(say.Report(
+        who: "Jan",
+        scope: "Gemini subscription sign-in research",
+        failed: False,
+        status: say.subagent_outcome(render.Complete, False, 29, 240_000),
+        body: sample_report,
+        link: "https://slack.com/archives/" <> channel,
+      )),
     ),
     bk(
       "B11-failed",
       "subagent stopped, in parent",
-      say.subagent_report(
-        "Explorer",
-        "map the checkout flow",
-        True,
-        say.subagent_outcome(render.Failed, False, 3, 9000),
-        "The connection to the model provider dropped.",
-        "https://slack.com/archives/" <> channel,
-      ),
+      say.subagent_report(say.Report(
+        who: "Explorer",
+        scope: "map the checkout flow",
+        failed: True,
+        status: say.subagent_outcome(render.Failed, False, 3, 9000),
+        body: "**Error:** The connection to the model provider dropped.",
+        link: "https://slack.com/archives/" <> channel,
+      )),
     ),
     // C: ! commands
     md("C1", "!help", commands.help()),
-    md(
-      "C2-pause",
-      "!pause",
-      "_Paused. The agent only replies when mentioned._",
-    ),
+    md("C2-pause", "!pause", "_Paused. The agent only replies when mentioned._"),
     md(
       "C2-resume",
       "!resume",

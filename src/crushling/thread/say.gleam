@@ -319,17 +319,24 @@ fn took(ms: Int) -> String {
   }
 }
 
+/// A finished subagent's report: who it was, what it was on, whether it
+/// failed, how it went, what it said, and its thread's link, or "".
+pub type Report {
+  Report(
+    who: String,
+    scope: String,
+    failed: Bool,
+    status: String,
+    body: String,
+    link: String,
+  )
+}
+
 /// What a subagent found, posted in the parent's conversation when it
 /// reports back: a collapsed box titled by who it was, opened to read the
 /// whole report, with a way to its thread. The text, and the blocks.
-pub fn subagent_report(
-  who: String,
-  scope: String,
-  failed: Bool,
-  status: String,
-  report: String,
-  link: String,
-) -> #(String, List(block.Block)) {
+pub fn subagent_report(report: Report) -> #(String, List(block.Block)) {
+  let Report(who:, scope:, failed:, status:, body: report, link:) = report
   let title = case failed {
     True -> who <> " stopped"
     False -> "Report from " <> who
@@ -338,7 +345,7 @@ pub fn subagent_report(
     "" -> [blocks.context("_No report._")]
     report ->
       render.chunk(mrkdwn.from_markdown(report), report_section)
-      |> fit_sections
+      |> fit_sections(link != "")
       |> list.map(blocks.text)
   }
   let open = case link {
@@ -370,12 +377,14 @@ pub fn subagent_report(
 const report_section = 2900
 
 /// A container holds 10 blocks, one of them the thread's button: a longer
-/// report keeps its start and points to the rest.
-fn fit_sections(sections: List(String)) -> List(String) {
+/// report keeps its start and says where the rest is, if anywhere.
+fn fit_sections(sections: List(String), linked: Bool) -> List(String) {
+  let rest = case linked {
+    True -> "_The rest of the report is in its thread._"
+    False -> "_The rest of the report was cut._"
+  }
   case list.length(sections) > 9 {
     False -> sections
-    True ->
-      list.take(sections, 8)
-      |> list.append(["_The rest of the report is in its thread._"])
+    True -> list.take(sections, 8) |> list.append([rest])
   }
 }

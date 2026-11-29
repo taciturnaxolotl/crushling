@@ -70,7 +70,7 @@ fn start(s: store.Store, config: github.Config) -> broker.Broker {
       github: Some(broker.GitHub(config, None)),
       connect: c,
       requester: fn(_) { Ok("U1") },
-      ask: fn(_, _, _) { Nil },
+      ask: fn(_, _) { Nil },
       met: fn(_, _) { Nil },
       install_poll_ms: 20,
     ))
@@ -239,7 +239,7 @@ pub fn waiting_for_a_connection_is_told_test() {
       github: Some(broker.GitHub(config, None)),
       connect: c,
       requester: fn(_) { Ok("U1") },
-      ask: fn(_, _, _) { Nil },
+      ask: fn(_, _) { Nil },
       met: fn(_, _) { Nil },
       install_poll_ms: 20,
     ))
@@ -293,12 +293,13 @@ pub fn a_stand_in_unblocks_the_thread_test() {
       github: Some(broker.GitHub(config, None)),
       connect: c,
       requester: fn(_) { Ok("U1") },
-      ask: fn(_, _, _) { Nil },
+      ask: fn(_, _) { Nil },
       met: fn(key, need) { process.send(met, #(key, need)) },
       install_poll_ms: 20,
     ))
   let assert Ok(access) = broker.thread(b, "k")
   let assert Error(Connect(None)) = access.credential(None, Push)
+  access.ask(Connect(None))
   let done = process.new_subject()
   process.spawn(fn() { process.send(done, access.await(Connect(None), 10_000)) })
   process.sleep(50)
@@ -314,5 +315,164 @@ pub fn a_stand_in_unblocks_the_thread_test() {
   // Once the thread's agent stops, so does the stand-in.
   broker.forget(b, "k")
   let assert Error(Connect(None)) = access.credential(None, Push)
+  store.close(s)
+}
+
+/// A broker on a GitHub that grants every connection, whose threads work
+/// for whoever `requester` holds, telling `met` of met asks.
+fn start_granting(
+  s: store.Store,
+  requester: Subject(Holder),
+  met: Subject(#(String, broker.Need)),
+) -> #(broker.Broker, Subject(connect.Message)) {
+  let config =
+    fake(process.new_subject(), fn(path) {
+      case path {
+        "/login/device/code" -> #(200, code_body)
+        "/login/oauth/access_token" -> #(200, granted_body)
+        _ -> #(200, "{\"login\":\"octo\"}")
+      }
+    })
+  let assert Ok(client) =
+    slackline.new("xoxb-test") |> slackline.with_base_url("http://127.0.0.1:1")
+  let assert Ok(c) =
+    connect.start(connect.Setup(
+      workspace: workspace.new(
+        team: "T1",
+        bot_user: "UBOT",
+        client:,
+        token: "xoxb-test",
+      ),
+      store: s,
+      github: Some(config),
+    ))
+  let assert Ok(b) =
+    broker.start(broker.Setup(
+      store: s,
+      team: "T1",
+      github: Some(broker.GitHub(config, None)),
+      connect: c,
+      requester: fn(_) { Ok(get(requester)) },
+      ask: fn(_, _) { Nil },
+      met: fn(key, need) { process.send(met, #(key, need)) },
+      install_poll_ms: 20,
+    ))
+  #(b, c)
+}
+
+type Holder {
+  Get(reply: Subject(String))
+  Set(value: String)
+}
+
+/// A value other processes can read and change.
+fn holder(value: String) -> Subject(Holder) {
+  let ready = process.new_subject()
+  process.spawn(fn() {
+    let inbox = process.new_subject()
+    process.send(ready, inbox)
+    hold(inbox, value)
+  })
+  let assert Ok(inbox) = process.receive(ready, 1000)
+  inbox
+}
+
+fn hold(inbox: Subject(Holder), value: String) -> Nil {
+  case process.receive_forever(inbox) {
+    Get(reply) -> {
+      process.send(reply, value)
+      hold(inbox, value)
+    }
+    Set(value) -> hold(inbox, value)
+  }
+}
+
+fn get(holder: Subject(Holder)) -> String {
+  process.call(holder, 1000, Get)
+}
+
+fn connect_with_login(s: store.Store, user: String, login: String) -> Nil {
+  let assert Ok(Nil) =
+    accounts.put(
+      s,
+      accounts.Account(
+        "T1",
+        user,
+        login,
+        github.Tokens("ghu_" <> login, 0, "", 0),
+        100,
+      ),
+    )
+  Nil
+}
+
+/// A stand-in is for the requester whose ask they answered: a later
+/// requester in the same thread goes as themselves.
+pub fn a_stand_in_is_only_for_its_requester_test() {
+  let s = fresh_store()
+  let requester = holder("U1")
+  let #(b, _) = start_granting(s, requester, process.new_subject())
+  let assert Ok(first) = broker.thread(b, "k")
+  first.ask(Connect(None))
+  broker.vouch(b, "k", "U2")
+  connect_with_login(s, "U2", "two")
+  let assert Ok(AsPerson("two", _)) = first.credential(None, Push)
+  process.send(requester, Set("U3"))
+  let assert Ok(later) = broker.thread(b, "k")
+  let assert Error(Connect(None)) = later.credential(None, Push)
+  let assert False = later.await(Connect(None), 100)
+  store.close(s)
+}
+
+/// A stand-in who disconnects no longer stands in, and a wait for the
+/// thread waits again.
+pub fn a_disconnected_stand_in_no_longer_applies_test() {
+  let s = fresh_store()
+  let #(b, _) = start_granting(s, holder("U1"), process.new_subject())
+  let assert Ok(access) = broker.thread(b, "k")
+  access.ask(Connect(None))
+  broker.vouch(b, "k", "U2")
+  connect_with_login(s, "U2", "two")
+  let assert True = access.await(Connect(None), 1000)
+  let assert Ok(AsPerson("two", _)) = access.credential(None, Push)
+  let assert Ok(Nil) = accounts.delete_connection(s, "T1", "U2", 100)
+  let assert Error(Connect(None)) = access.credential(None, Push)
+  let started = sys.monotonic_ms()
+  let assert False = access.await(Connect(None), 200)
+  let assert True = sys.monotonic_ms() - started >= 200
+  store.close(s)
+}
+
+/// An ask is met when the connection comes, even after the request that
+/// asked stopped waiting.
+pub fn an_ask_is_met_after_its_wait_timed_out_test() {
+  let s = fresh_store()
+  let met = process.new_subject()
+  let #(b, c) = start_granting(s, holder("U1"), met)
+  let assert Ok(access) = broker.thread(b, "k")
+  access.ask(Connect(None))
+  let assert False = access.await(Connect(None), 100)
+  let assert Error(Nil) = process.receive(met, 0)
+  process.send(c, connect.Connect("U1", None))
+  let assert Ok(#("k", Connect(None))) = process.receive(met, 8000)
+  store.close(s)
+}
+
+/// A thread with nobody to work for still asks, and a stand-in meets it.
+pub fn a_thread_without_a_requester_takes_a_stand_in_test() {
+  let s = fresh_store()
+  let met = process.new_subject()
+  let #(b, _) = start_granting(s, holder(""), met)
+  let assert Ok(access) = broker.thread(b, "k")
+  let assert Error(Connect(None)) = access.credential(None, Push)
+  access.ask(Connect(None))
+  let done = process.new_subject()
+  process.spawn(fn() { process.send(done, access.await(Connect(None), 5000)) })
+  process.sleep(50)
+  connect_with_login(s, "U2", "two")
+  broker.vouch(b, "k", "U2")
+  let assert Ok(True) = process.receive(done, 2000)
+  let assert Ok(#("k", Connect(None))) = process.receive(met, 1000)
+  let assert Ok(AsPerson("two", _)) = access.credential(None, Push)
   store.close(s)
 }

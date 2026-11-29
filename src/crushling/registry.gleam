@@ -19,7 +19,7 @@ import crushling/registry/backlog.{prepared, pump}
 import crushling/registry/code_channel
 import crushling/registry/config.{type Config}
 import crushling/registry/core.{
-  type Event, Deferred, FromThread, GitHubAskMet, GitHubAskPosted, GitHubNudgeTo,
+  type Event, Deferred, FromThread, GitHubAskMet, GitHubAskPosted, GitHubNudge,
   IdleCheck, JobsUncounted, Member, PrSettled, Prepared, RetryStop,
   ShutdownDeadline, ShutdownFinal, ShutdownGiveUp, Started, State, Stopped,
   Sweep, TailnetLater, ThreadDown, announce, apply_tailnet, busy, entry_for, key,
@@ -174,8 +174,8 @@ fn init(
           process.receive(reply, accounts.requester_ms + 1000)
           |> result.unwrap(Error("the workspace didn't answer in time"))
         },
-        ask: fn(key, user, need) {
-          process.send(self, Internal(Own(GitHubNudgeTo(key, user, need))))
+        ask: fn(key, need) {
+          process.send(self, Internal(Own(GitHubNudge(key, need))))
         },
         met: fn(key, need) {
           process.send(self, Internal(Own(GitHubAskMet(key, need))))
@@ -318,10 +318,9 @@ fn own(state: State, event: Event) -> actor.Next(State, Message) {
       actor.continue(
         State(..state, proposals: dict.delete(state.proposals, card_ts)),
       )
-    GitHubNudgeTo(key, user, need) ->
-      actor.continue(accounts.nudge(state, key, user, need))
-    GitHubAskPosted(key, need, channel, ts) ->
-      actor.continue(accounts.ask_posted(state, key, need, channel, ts))
+    GitHubNudge(key, need) -> actor.continue(accounts.nudge(state, key, need))
+    GitHubAskPosted(key, asking, ref, channel, ts) ->
+      actor.continue(accounts.ask_posted(state, key, asking, ref, channel, ts))
     GitHubAskMet(key, need) ->
       actor.continue(accounts.ask_met(state, key, need))
     JobsUncounted(key, token) ->

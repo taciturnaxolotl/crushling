@@ -60,7 +60,7 @@ pub fn narration_is_status_not_reply_test() {
       tool_result("c1", False),
     ])
   let assert "Building crush from source first." = run.narration(r)
-  let assert "Building crush from source first." = render.progress_title(r)
+  let assert "Building crush from source first." = title(r)
   let assert "" = run.text(r)
   let r =
     run.apply(
@@ -77,7 +77,7 @@ pub fn narration_is_status_not_reply_test() {
   let assert "Crush starts in 2s; most of it waits on the network." =
     run.text(r)
   let assert "" = run.narration(r)
-  let assert True = string.starts_with(render.progress_title(r), "Done")
+  let assert True = string.starts_with(title(r), "Done")
 }
 
 pub fn other_sessions_and_runs_ignored_test() {
@@ -186,7 +186,7 @@ pub fn streamed_text_test() {
   let assert [#("m1", "Looking at it."), #("m3", "Fixed.")] =
     run.messages(r, True)
   // The latest message is the status until the run ends.
-  let assert "Fixed." = render.progress_title(r)
+  let assert "Fixed." = title(r)
   let assert "Looking at it." = render.reply(r)
   let r = run.apply(r, done("", "", False))
   let assert "Looking at it.\n\nFixed." = render.reply(r)
@@ -210,12 +210,10 @@ pub fn done_title_test() {
         ),
       ),
     ])
-  let assert "On it." = render.progress_title(r)
-  let assert "Working" = render.progress_title(feed([]))
-  let assert "Done · 0 steps" =
-    render.progress_title(run.apply(r, done("On it.", "", False)))
-  let assert "Stopped · 0 steps" =
-    render.progress_title(run.apply(r, done("", "", True)))
+  let assert "On it." = title(r)
+  let assert "Working" = title(feed([]))
+  let assert "Done · 0 steps" = title(run.apply(r, done("On it.", "", False)))
+  let assert "Stopped · 0 steps" = title(run.apply(r, done("", "", True)))
 }
 
 pub fn a_failure_worked_around_is_not_a_badge_test() {
@@ -353,8 +351,6 @@ pub fn explain_test() {
     cause(
       "bad request: 400 max_tokens: 128000 > 64000, which is the maximum allowed",
     )
-  let assert "The connection to the agent dropped mid-run" =
-    cause("lost the connection mid-run")
   let assert "The run failed with an unrecognized error" = cause("boom")
 }
 
@@ -406,4 +402,41 @@ pub fn tool_running_test() {
   let assert True = run.tool_running(r)
   let r = run.apply(r, tool_result("c1", False))
   let assert False = run.tool_running(r)
+}
+
+fn title(r: run.Run) -> String {
+  render.progress_title(r, list.length(r.tools), render.Live)
+}
+
+/// A reply cut short mid-run doesn't say it's still working, and its
+/// running rows are settled, since it never updates again.
+pub fn a_final_reply_settles_running_rows_test() {
+  let call = event.ToolCall("c1", "bash", "{\"command\":\"make\"}")
+  let r = feed([assistant("m1", "Building.", [call])])
+  let assert [render.Task(status: render.InProgress, details: d, ..)] =
+    render.all_tasks(r, "/w", render.Live)
+  let assert [render.Task(status: render.Complete, details: f, ..)] =
+    render.all_tasks(r, "/w", render.Final)
+  // Slack appends details, so they don't change.
+  let assert True = d == f
+  let assert "Continued below · 1 step" =
+    render.progress_title(r, 1, render.Final)
+  // At the run's end, it says how it went, counting only the steps shown.
+  let assert "Done · 2 steps" =
+    render.progress_title(run.apply(r, done("", "", False)), 2, render.Final)
+}
+
+/// A run the bridge lost the agent in says so, and doesn't quote anything.
+pub fn a_lost_run_says_the_connection_dropped_test() {
+  let r =
+    run.Run(..feed([assistant("m1", "Half", [])]), outcome: Some(run.Lost))
+  let assert Some(note) = render.note(r, True)
+  let assert True =
+    string.contains(note, "The connection to the agent dropped mid-run")
+  let assert True = string.contains(note, "may be partial")
+  let assert False = string.contains(note, "`")
+  let assert "Failed · 0 steps" = title(r)
+  // An error that merely reads like it isn't one.
+  let assert "The run failed with an unrecognized error" =
+    render.explain("lost the connection mid-run").cause
 }

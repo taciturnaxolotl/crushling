@@ -40,6 +40,8 @@ pub type Outcome {
   Completed(text: String)
   Errored(error: String)
   Cancelled
+  /// The bridge lost the agent mid-run and couldn't hear how it ended.
+  Lost
 }
 
 pub type Run {

@@ -45,44 +45,56 @@ pub type Plan {
   Plan(title: String, tasks: List(Task))
 }
 
+/// How a reply is drawn: `Live` while it streams, `Final` once it closes
+/// (cut short mid-run, or at the run's end), when nothing in it moves again.
+pub type Mode {
+  Live
+  Final
+}
+
 /// The plan card, or `None` before the run has done anything worth showing.
 pub fn plan(run: Run, root: String) -> Option(Plan) {
   case run.tools {
     [] -> None
-    _ -> Some(Plan(title: progress_title(run), tasks: tasks(run, root)))
+    _ ->
+      Some(Plan(
+        title: progress_title(run, list.length(run.tools), Live),
+        tasks: tasks(run, root),
+      ))
   }
 }
 
-/// The plan card's title for the run as it stands: "Working" while it runs,
-/// then how much it did.
-pub fn progress_title(run: Run) -> String {
-  let count = list.length(run.tools)
-  case run.outcome {
+/// The plan card's title for a reply showing `count` of the run's steps:
+/// what the agent is doing while it runs, "Continued below" for a reply cut
+/// short mid-run, then how much it did.
+pub fn progress_title(run: Run, count: Int, mode: Mode) -> String {
+  case run.outcome, mode {
     // What the agent says it's doing, on one line, else "Working".
-    None ->
+    None, Live ->
       case run.narration(run) |> first_line |> string.trim {
         "" -> "Working"
         said -> clip(said)
       }
-    Some(run.Completed(_)) -> "Done · " <> steps(count)
-    Some(run.Errored(_)) -> "Failed · " <> steps(count)
-    Some(run.Cancelled) -> "Stopped · " <> steps(count)
+    None, Final -> "Continued below · " <> steps(count)
+    Some(run.Completed(_)), _ -> "Done · " <> steps(count)
+    Some(run.Errored(_)), _ | Some(run.Lost), _ -> "Failed · " <> steps(count)
+    Some(run.Cancelled), _ -> "Stopped · " <> steps(count)
   }
 }
 
 /// One row per tool call, the most recent kept and earlier ones folded.
 pub fn tasks(run: Run, root: String) -> List(Task) {
-  fold(rows(run, root))
+  fold(rows(run, root, Live))
 }
 
 /// One task per tool call, none folded away: a streamed reply carries on in
 /// a new message when one holds too many.
-pub fn all_tasks(run: Run, root: String) -> List(Task) {
-  rows(run, root)
+pub fn all_tasks(run: Run, root: String, mode: Mode) -> List(Task) {
+  rows(run, root, mode)
 }
 
-fn rows(run: Run, root: String) -> List(Task) {
-  list.map(run.tools, task(_, root, run.outcome))
+fn rows(run: Run, root: String, mode: Mode) -> List(Task) {
+  list.map(run.tools, task(_, root, run.outcome, mode))
 }
 
 /// "1 step", "5 steps".
@@ -113,19 +125,24 @@ fn fold(tasks: List(Task)) -> List(Task) {
   }
 }
 
-fn task(tool: run.Tool, root: String, outcome: Option(run.Outcome)) -> Task {
+fn task(
+  tool: run.Tool,
+  root: String,
+  outcome: Option(run.Outcome),
+  mode: Mode,
+) -> Task {
   let status = case tool.status, outcome {
     run.Succeeded, _ -> Complete
-    run.Failed, None -> Failed
-    run.Failed, Some(run.Errored(_)) -> Failed
     // A command that failed and was worked around isn't how the run ended,
     // so it doesn't leave a failed row, and with it Slack's warning badge,
     // on a run that finished fine.
     run.Failed, Some(run.Completed(_)) -> Complete
-    run.Failed, Some(run.Cancelled) -> Failed
+    run.Failed, _ -> Failed
     // A tool still running when the run ended never will finish.
     run.Running, Some(run.Completed(_)) -> Complete
     run.Running, Some(_) -> Failed
+    // A closed reply never updates again; the run carries on below it.
+    run.Running, None if mode == Final -> Complete
     run.Running, None -> InProgress
   }
   let arg =
@@ -245,10 +262,13 @@ pub fn answer(run: Run) -> List(String) {
 /// any of the answer was posted. A run someone stopped gets none: they know.
 pub fn note(run: Run, answered: Bool) -> Option(String) {
   let did_work = run.tools != []
-  case run.outcome {
-    Some(run.Cancelled) -> None
-    Some(run.Errored(reason)) -> {
-      let failure = explain(reason)
+  let failed = case run.outcome {
+    Some(run.Errored(reason)) -> Some(#(explain(reason), reason))
+    Some(run.Lost) -> Some(#(lost_agent, ""))
+    _ -> None
+  }
+  case run.outcome, failed {
+    _, Some(#(failure, reason)) -> {
       let where = case answered {
         True -> " The reply above may be partial."
         False -> ""
@@ -264,9 +284,9 @@ pub fn note(run: Run, answered: Bool) -> Option(String) {
       }
       Some("_" <> failure.cause <> "." <> where <> next <> "_" <> quoted)
     }
-    Some(run.Completed(_)) if !answered && !did_work ->
+    Some(run.Completed(_)), None if !answered && !did_work ->
       Some("_The agent finished without replying._")
-    _ -> None
+    _, _ -> None
   }
 }
 
@@ -295,7 +315,6 @@ pub fn explain(reason: String) -> Failure {
   }
   let status = fn(codes) { fn() { list.any(codes, list.contains(words, _)) } }
   let checks = [
-    #(fn() { text == "lost the connection mid-run" }, lost_agent),
     #(
       says([
         "prompt is too long", "context length", "context_length",

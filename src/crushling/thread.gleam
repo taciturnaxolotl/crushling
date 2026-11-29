@@ -367,17 +367,7 @@ fn dispatch(state: State, message: Message) -> State {
     // there; what the run does next starts a new reply below it, so the
     // thread reads in order.
     Say(text, reply) -> {
-      let current = case state.turn {
-        Some(current) ->
-          case turn.reply(current) {
-            Some(_) -> {
-              close_reply(state, current, "")
-              Some(turn.split(current))
-            }
-            None -> Some(current)
-          }
-        None -> None
-      }
+      let current = option.map(state.turn, progress.cut(place(state), _, ""))
       process.send(reply, here(state).post(text))
       State(..state, turn: current)
     }
@@ -419,7 +409,7 @@ fn reader(state: State) -> String {
 /// the session as working exactly while it is.
 fn report(state: State) -> State {
   let busy =
-    state.turn != None || state.waiting != [] || subagents.running(state.subs)
+    state.turn != None || state.waiting != [] || subagents.awaited(state.subs)
   let state = case busy == state.reported_busy {
     True -> state
     False -> {
@@ -453,7 +443,12 @@ fn parent(state: State) -> subagents.Parent {
 }
 
 fn cancel(state: State, note: Option(String)) -> State {
-  subagents.close(state.subs, option.map(note, say.aside) |> option.unwrap(""))
+  let subs =
+    subagents.close(
+      state.subs,
+      option.map(note, say.aside) |> option.unwrap(""),
+    )
+  let state = State(..state, subs:)
   case state.turn {
     Some(turn) ->
       State(
@@ -548,8 +543,7 @@ fn settle_orphan(state: State, connection: Connection) -> State {
       case conn.busy(connection) {
         Ok(True) -> state
         _ -> {
-          let outcome = run.Errored("lost the connection mid-run")
-          let run = run.Run(..current.run, outcome: Some(outcome))
+          let run = run.Run(..current.run, outcome: Some(run.Lost))
           State(..state, turn: Some(turn.Turn(..current, run:)))
           |> finish_if_done
         }
@@ -695,7 +689,7 @@ fn on_event(state: State, event: event.Event) -> State {
       |> move_on_change(event)
       |> finish_if_done
   }
-  case state.turn != None || subagents.running(state.subs), state.flush {
+  case state.turn != None || subagents.awaited(state.subs), state.flush {
     True, None -> {
       let timer = process.send_after(state.self, state.config.flush_ms, Flush)
       State(..state, flush: Some(timer))
@@ -784,7 +778,7 @@ fn flush(state: State) -> State {
     None -> state
   }
   // Keep flushing while subagents work after the main run has ended.
-  case state.turn == None && subagents.running(state.subs) {
+  case state.turn == None && subagents.awaited(state.subs) {
     True -> {
       let timer =
         process.send_after(state.self, state.config.flush_ms * 2, Flush)
@@ -931,10 +925,7 @@ fn open_code_channel(
       // way (the rest of it goes to the channel, starting after what was
       // already said), else on its own.
       let current = case state.turn {
-        Some(current) -> {
-          close_reply(state, current, note)
-          Some(turn.moved(current))
-        }
+        Some(current) -> Some(progress.cut(place(state), current, note))
         None -> {
           let _ = thread.post(note)
           None

@@ -1,16 +1,16 @@
 //// Subagents an agent dispatches. In a code channel, each gets a thread of
 //// its own: a first message in the channel that says who it is and how it
 //// is doing, and in its thread a plan card of its steps and what it says
-//// between them; when it reports back, its first message says how it went
-//// and the parent's conversation gets a short note with a link. In a Slack
-//// thread, which can't hold threads of its own, a subagent is only its row
-//// in the parent's plan card (`rows`), showing what it's doing.
+//// between them; when it finishes, its first message says how it went and
+//// the parent's conversation gets its report as a collapsed box linking to
+//// the thread. In a Slack thread, which can't hold threads of its own, a
+//// subagent is only its row in the parent's plan card (`rows`).
 ////
 //// Each runs in a child session, `<message id>$$<tool call id>`, whether
 //// started with `agent` (the parent waits) or `agent_dispatch` (it reports
-//// back later). Session events give it a title, a dispatch result gives it
-//// a name, its own messages are its progress, and its own run_complete
-//// finishes it.
+//// back later). Its session event starts tracking it and gives it a title,
+//// a dispatch result gives it a name, its own messages are its progress,
+//// and its own run_complete (or the parent's cancel) finishes it.
 
 import crushling/crush/event
 import crushling/render
@@ -23,10 +23,19 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/set.{type Set}
 import gleam/string
 
 pub opaque type Subagents {
-  Subagents(by_call: Dict(String, Sub))
+  Subagents(
+    /// Subagents whose session has been seen, by the tool call that started
+    /// each.
+    by_call: Dict(String, Sub),
+    /// Names from dispatch results that came before their session did.
+    named: Dict(String, String),
+    /// The calls made with `agent_dispatch`: those report back later.
+    dispatched: Set(String),
+  )
 }
 
 type Sub {
@@ -41,12 +50,13 @@ type Sub {
     /// Its thread, once opened.
     thread: Option(Branch),
     plan_ts: Option(String),
-    /// When it started, in monotonic ms.
+    /// When it started, and when it finished, in monotonic ms.
     started_ms: Int,
+    ended_ms: Option(Int),
     shown: Option(render.Plan),
     /// The ids of its messages already posted in its thread.
     posted: List(String),
-    /// Set when its report arrives.
+    /// Set when it finishes, or is stopped with its parent.
     done: Bool,
   )
 }
@@ -63,12 +73,17 @@ pub type Parent {
 }
 
 pub fn new() -> Subagents {
-  Subagents(dict.new())
+  Subagents(by_call: dict.new(), named: dict.new(), dispatched: set.new())
 }
 
-/// Whether any subagent is still working.
-pub fn running(subs: Subagents) -> Bool {
-  dict.values(subs.by_call) |> list.any(fn(sub) { !sub.done })
+/// Whether a dispatched subagent is still out, its report yet to come. One
+/// started with `agent` is waited for within the parent's turn.
+pub fn awaited(subs: Subagents) -> Bool {
+  dict.values(subs.by_call) |> list.any(out(subs, _))
+}
+
+fn out(subs: Subagents, sub: Sub) -> Bool {
+  !sub.done && set.contains(subs.dispatched, sub.key)
 }
 
 /// Follow an event from the server.
@@ -80,11 +95,6 @@ pub fn track(subs: Subagents, parent: Parent, event: event.Event) -> Subagents {
       case call_id(id) {
         Ok(call) ->
           upsert(subs, call, id, fn(sub) {
-            // Named from its dispatch result before its session was seen.
-            let sub = case sub.run.session_id {
-              "" -> Sub(..sub, run: run.new(id, ""))
-              _ -> sub
-            }
             case title {
               "" | "New Agent Session" -> sub
               title -> Sub(..sub, title:)
@@ -94,16 +104,43 @@ pub fn track(subs: Subagents, parent: Parent, event: event.Event) -> Subagents {
       }
     event.MessageEvent(message:, ..)
       if message.session_id == parent.session_id
-    ->
-      list.fold(message.tool_results, subs, fn(subs, result) {
-        case result.name, started_label(result.content) {
-          // The result may come before the subagent's session does; keep
-          // the name for when it shows up.
-          "agent_dispatch", Ok(label) ->
-            upsert(subs, result.tool_call_id, "", fn(sub) { Sub(..sub, label:) })
-          _, _ -> subs
-        }
-      })
+    -> {
+      let dispatched =
+        list.fold(message.tool_calls, subs.dispatched, fn(calls, call) {
+          case call.name {
+            "agent_dispatch" -> set.insert(calls, call.id)
+            _ -> calls
+          }
+        })
+      list.fold(
+        message.tool_results,
+        Subagents(..subs, dispatched:),
+        fn(subs, result) {
+          case result.name, started_label(result.content) {
+            "agent_dispatch", Ok(label) -> {
+              let subs =
+                Subagents(
+                  ..subs,
+                  dispatched: set.insert(subs.dispatched, result.tool_call_id),
+                )
+              case dict.has_key(subs.by_call, result.tool_call_id) {
+                True ->
+                  update(subs, result.tool_call_id, fn(sub) {
+                    Sub(..sub, label:)
+                  })
+                // Its session hasn't shown up yet: keep the name for it.
+                False ->
+                  Subagents(
+                    ..subs,
+                    named: dict.insert(subs.named, result.tool_call_id, label),
+                  )
+              }
+            }
+            _, _ -> subs
+          }
+        },
+      )
+    }
     event.MessageEvent(message: event.Message(session_id: child, ..), ..) ->
       update(subs, call_id(child) |> result.unwrap(""), fn(sub) {
         Sub(..sub, run: run.apply(sub.run, event))
@@ -115,7 +152,7 @@ pub fn track(subs: Subagents, parent: Parent, event: event.Event) -> Subagents {
           False -> {
             let sub = Sub(..sub, run: run.apply(sub.run, event))
             case run.is_done(sub.run) {
-              True -> finish(parent, Sub(..sub, done: True))
+              True -> finish(parent, ended(sub))
               False -> sub
             }
           }
@@ -128,7 +165,8 @@ pub fn track(subs: Subagents, parent: Parent, event: event.Event) -> Subagents {
 /// Bring every working subagent's thread up to date.
 pub fn show(subs: Subagents, parent: Parent) -> Subagents {
   Subagents(
-    dict.map_values(subs.by_call, fn(_, sub) {
+    ..subs,
+    by_call: dict.map_values(subs.by_call, fn(_, sub) {
       case sub.done {
         True -> sub
         False -> show_sub(parent, sub)
@@ -137,33 +175,45 @@ pub fn show(subs: Subagents, parent: Parent) -> Subagents {
   )
 }
 
-/// When a run is cancelled, its subagents stop too. Post `note` in each of
-/// their threads, unless it is "".
-pub fn close(subs: Subagents, note: String) -> Nil {
-  dict.each(subs.by_call, fn(_, sub) {
-    case sub.done, sub.thread {
-      False, Some(thread) -> {
-        case note {
-          "" -> Nil
-          note -> {
-            let _ = thread.sink.post(note)
-            Nil
+/// When a run is cancelled, its subagents stop too: each is done, with
+/// `note` posted in its thread unless it is "".
+pub fn close(subs: Subagents, note: String) -> Subagents {
+  Subagents(
+    ..subs,
+    by_call: dict.map_values(subs.by_call, fn(_, sub) {
+      case sub.done {
+        True -> sub
+        False -> {
+          case sub.thread, note {
+            Some(thread), "" -> sink.working(thread.sink, False)
+            Some(thread), note -> {
+              let _ = thread.sink.post(note)
+              sink.working(thread.sink, False)
+            }
+            None, _ -> Nil
           }
+          let run = run.Run(..sub.run, outcome: Some(run.Cancelled))
+          ended(Sub(..sub, run:))
         }
-        sink.working(thread.sink, False)
       }
-      _, _ -> Nil
-    }
-  })
+    }),
+  )
+}
+
+fn ended(sub: Sub) -> Sub {
+  Sub(..sub, done: True, ended_ms: Some(sys.monotonic_ms()))
 }
 
 fn update(subs: Subagents, call: String, change: fn(Sub) -> Sub) -> Subagents {
   case dict.get(subs.by_call, call) {
-    Ok(sub) -> Subagents(dict.insert(subs.by_call, call, change(sub)))
+    Ok(sub) ->
+      Subagents(..subs, by_call: dict.insert(subs.by_call, call, change(sub)))
     Error(Nil) -> subs
   }
 }
 
+/// Change the subagent in session `session_id`, tracking it from now if it
+/// is new.
 fn upsert(
   subs: Subagents,
   call: String,
@@ -174,17 +224,22 @@ fn upsert(
     dict.get(subs.by_call, call)
     |> result.unwrap(Sub(
       key: call,
-      label: "",
+      label: dict.get(subs.named, call) |> result.unwrap(""),
       title: "",
       run: run.new(session_id, ""),
       thread: None,
       plan_ts: None,
       started_ms: sys.monotonic_ms(),
+      ended_ms: None,
       shown: None,
       posted: [],
       done: False,
     ))
-  Subagents(dict.insert(subs.by_call, call, change(sub)))
+  Subagents(
+    ..subs,
+    by_call: dict.insert(subs.by_call, call, change(sub)),
+    named: dict.delete(subs.named, call),
+  )
 }
 
 fn call_id(session_id: String) -> Result(String, Nil) {
@@ -291,20 +346,39 @@ fn post_messages(sub: Sub) -> Sub {
 }
 
 /// How a finished subagent went, in a few words: "Done · 5 steps · 1m 12s".
+/// Fixed once it ends, so its row's details change only once.
 fn outcome(sub: Sub) -> String {
+  let end = option.lazy_unwrap(sub.ended_ms, sys.monotonic_ms)
   say.subagent_outcome(
     render.run_status(sub.run),
     sub.run.outcome == Some(run.Cancelled),
     list.length(sub.run.tools),
-    sys.monotonic_ms() - sub.started_ms,
+    end - sub.started_ms,
   )
 }
 
+/// A finished subagent's report for the parent's conversation: what it
+/// said, with the error when it failed.
+fn report(sub: Sub, link: String) -> say.Report {
+  let #(who, scope) = name(sub)
+  let said = render.reply(sub.run)
+  let #(failed, body) = case sub.run.outcome {
+    Some(run.Errored(error)) -> #(
+      True,
+      [said, "**Error:** " <> error]
+        |> list.filter(fn(part) { part != "" })
+        |> string.join("\n\n"),
+    )
+    Some(run.Cancelled) | Some(run.Lost) -> #(True, said)
+    _ -> #(False, said)
+  }
+  say.Report(who:, scope:, failed:, status: outcome(sub), body:, link:)
+}
+
 /// A finished subagent: the rest of its work in its thread, its first
-/// message updated with how it went, and a note in the parent's
-/// conversation linking to it. The parent's own reply says what it found,
-/// so the note doesn't repeat it. In a Slack thread, its row in the plan
-/// card is all.
+/// message updated with how it went, and its report in the parent's
+/// conversation, collapsed, with a link to the thread. In a Slack thread,
+/// its row in the plan card is all.
 fn finish(parent: Parent, sub: Sub) -> Sub {
   case parent.threads {
     False -> sub
@@ -317,14 +391,11 @@ fn finish_thread(parent: Parent, sub: Sub) -> Sub {
   let sub = show_thread(parent, sub)
   // Its messages are already in its thread. Only an error, or a final answer
   // that never streamed, is left to post.
-  let #(failed, rest) = case sub.run.outcome, list.last(streamed) {
-    Some(run.Errored(error)), _ -> #(True, error)
-    Some(run.Cancelled), _ -> #(True, "")
-    _, Ok(_) -> #(False, "")
-    _, Error(Nil) -> #(False, render.answer(sub.run) |> string.join("\n\n"))
+  let rest = case sub.run.outcome, list.last(streamed) {
+    Some(run.Errored(error)), _ -> error
+    Some(run.Cancelled), _ | Some(run.Lost), _ | _, Ok(_) -> ""
+    _, Error(Nil) -> render.answer(sub.run) |> string.join("\n\n")
   }
-  let #(who, scope) = name(sub)
-  let status = outcome(sub)
   case sub.thread {
     Some(thread) -> {
       render.chunk(rest, render.message_limit)
@@ -334,14 +405,11 @@ fn finish_thread(parent: Parent, sub: Sub) -> Sub {
         Nil
       })
       sink.working(thread.sink, False)
-      let #(text, blocks) = say.subagent_card(who, scope, status)
-      let _ = parent.sink.update_blocks(thread.root_ts, text, blocks)
-      let report = case render.reply(sub.run), rest {
-        "", rest -> rest
-        said, _ -> said
-      }
+      let report = report(sub, thread.link)
       let #(text, blocks) =
-        say.subagent_report(who, scope, failed, status, report, thread.link)
+        say.subagent_card(report.who, report.scope, report.status)
+      let _ = parent.sink.update_blocks(thread.root_ts, text, blocks)
+      let #(text, blocks) = say.subagent_report(report)
       let _ = parent.sink.post_blocks(text, blocks)
       Nil
     }
@@ -352,10 +420,12 @@ fn finish_thread(parent: Parent, sub: Sub) -> Sub {
 
 /// The parent's plan card rows, with each subagent's row saying who it is,
 /// what it's on, and, while it works, its latest step.
+/// A `Final` reply never updates again, so a subagent still out says it
+/// reports back later, which isn't a failure.
 pub fn rows(
   subs: Subagents,
   tasks: List(render.Task),
-  ended: Bool,
+  mode: render.Mode,
 ) -> List(render.Task) {
   list.map(tasks, fn(task) {
     case dict.get(subs.by_call, task.id) {
@@ -365,19 +435,17 @@ pub fn rows(
         render.Task(
           ..task,
           title: who <> ": " <> scope,
-          // Still out when the parent's run ends: it reports back later,
-          // which isn't a failure.
-          status: case sub.done, ended {
-            False, False -> render.InProgress
-            False, True -> render.Complete
+          status: case sub.done, mode {
+            False, render.Live -> render.InProgress
+            False, render.Final -> render.Complete
             True, _ -> render.run_status(sub.run)
           },
           // Slack adds a streamed task's details to what it showed before
           // rather than replacing them, so they change at most once: empty
           // while it works, then how it went.
-          details: case sub.done, ended {
-            False, False -> ""
-            False, True -> "Still working; reports back when done"
+          details: case sub.done, mode {
+            False, render.Live -> ""
+            False, render.Final -> "Still working; reports back when done"
             True, _ -> outcome(sub)
           },
         )

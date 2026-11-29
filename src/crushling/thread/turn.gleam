@@ -28,10 +28,6 @@ pub type Turn {
     liveness: Liveness,
     /// Said in place of "stopped" when the turn was cancelled for a reason.
     stop_note: Option(String),
-    /// How many of the run's steps an earlier reply already showed: a
-    /// progress update the agent posts mid-run ends the reply before it,
-    /// and the next one carries on from there.
-    steps_shown: Int,
   )
 }
 
@@ -43,11 +39,16 @@ pub type Origin {
   ReportTurn
 }
 
-/// What of the turn is in Slack. After a move to a code channel, `after` is
-/// what was said in the thread, which the reply there leaves out.
+/// What of the turn is in Slack. `from` is where the current reply starts:
+/// what earlier replies, cut short by a move or a progress update, showed.
 pub type Shown {
-  NotShown(after: String)
-  Streaming(after: String, reply: Reply)
+  NotShown(from: Mark)
+  Streaming(from: Mark, reply: Reply)
+}
+
+/// How far into the run a reply starts: the text and steps shown above it.
+pub type Mark {
+  Mark(text: String, steps: Int)
 }
 
 /// Whether the agent is still heard from. `marked` is when the session was
@@ -102,10 +103,9 @@ fn new(run: Run, origin: Origin, now: Int) -> Turn {
   Turn(
     run:,
     origin:,
-    shown: NotShown(after: ""),
+    shown: NotShown(from: Mark(text: "", steps: 0)),
     liveness: Lively(last_event: now, marked: now),
     stop_note: None,
-    steps_shown: 0,
   )
 }
 
@@ -171,10 +171,10 @@ fn remarked(liveness: Liveness, now: Int) -> Liveness {
   }
 }
 
-/// What the reply shows now: what the agent said since the move, if any.
+/// What the reply shows now: what the agent said since the last cut.
 pub fn said(turn: Turn) -> String {
   let text = render.reply(turn.run)
-  let before = turn.shown.after
+  let before = turn.shown.from.text
   case before, string.starts_with(text, before) {
     "", _ -> text
     _, True -> string.drop_start(text, string.length(before)) |> string.trim
@@ -190,25 +190,22 @@ pub fn reply(turn: Turn) -> Option(Reply) {
   }
 }
 
+/// The run's step rows this reply shows: those after its mark.
+pub fn steps(turn: Turn, tasks: List(a)) -> List(a) {
+  list.drop(tasks, turn.shown.from.steps)
+}
+
 /// The turn once its reply is open as `reply`.
 pub fn streaming(turn: Turn, reply: Reply) -> Turn {
-  Turn(..turn, shown: Streaming(reply:, after: turn.shown.after))
+  Turn(..turn, shown: Streaming(reply:, from: turn.shown.from))
 }
 
-/// The turn after the work moved: the reply so far stays where it was, and a
-/// new one starts after it.
-pub fn moved(turn: Turn) -> Turn {
-  Turn(..turn, shown: NotShown(after: render.reply(turn.run)))
-}
-
-/// The turn after the agent posted a progress update: the reply so far
-/// stays above it, and a new one starts below with what comes next.
-pub fn split(turn: Turn) -> Turn {
-  Turn(
-    ..turn,
-    shown: NotShown(after: render.reply(turn.run)),
-    steps_shown: list.length(turn.run.tools),
-  )
+/// The turn after its reply was cut short (a move to a code channel, or a
+/// progress update): a new reply starts after everything shown so far.
+pub fn cut(turn: Turn) -> Turn {
+  let from =
+    Mark(text: render.reply(turn.run), steps: list.length(turn.run.tools))
+  Turn(..turn, shown: NotShown(from:))
 }
 
 /// The line that ends the reply, or "" for none.
