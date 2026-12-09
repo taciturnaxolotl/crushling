@@ -75,31 +75,39 @@ pub fn files_note(files: List(Attachment)) -> String {
   }
 }
 
-/// What a message carries of other messages: one it forwards, or a link's
-/// preview. Each is named by who wrote it and where, with its text quoted,
-/// since nobody in this conversation said it. "" when it carries none.
+/// The Slack messages a message carries: forwarded into it, or linked from
+/// it and unfurled. Each is headed by who wrote it and where, with its text
+/// quoted, since nobody in this conversation said it. "" when it carries none.
 pub fn shared(
   attachments: Option(List(attachment.Attachment)),
   bot_user: String,
 ) -> String {
   option.unwrap(attachments, [])
-  |> list.filter_map(fn(shared) {
-    case prompt_text(option.unwrap(shared.text, ""), bot_user) {
-      "" -> Error(Nil)
-      said -> {
-        let clean = fn(part) { prompt_text(option.unwrap(part, ""), bot_user) }
-        let heading = case clean(shared.author_name), clean(shared.footer) {
-          "", "" -> "[shared message]"
-          who, "" -> "[shared message from " <> who <> "]"
-          "", where -> "[shared message, " <> where <> "]"
-          who, where -> "[shared message from " <> who <> ", " <> where <> "]"
-        }
-        let quoted =
-          string.split(said, "\n")
-          |> list.map(fn(line) { "> " <> line })
-          |> string.join("\n")
-        Ok(heading <> "\n" <> quoted)
-      }
+  |> list.filter(fn(carried) { carried.is_msg_unfurl == Some(True) })
+  |> list.map(fn(carried) {
+    let kind = case carried.is_share {
+      Some(True) -> "forwarded message"
+      _ -> "linked message"
+    }
+    let part = fn(value, before, after) {
+      option.map(value, fn(value) { before <> value <> after })
+      |> option.unwrap("")
+    }
+    let heading =
+      "["
+      <> kind
+      <> part(carried.author_name, " from ", "")
+      <> part(carried.author_id, " (<@", ">)")
+      <> part(carried.channel_id, " in <#", ">")
+      <> part(carried.from_url, ": ", "")
+      <> "]"
+    case prompt_text(option.unwrap(carried.text, ""), bot_user) {
+      "" -> heading
+      said ->
+        string.split(said, "\n")
+        |> list.map(fn(line) { "> " <> line })
+        |> list.prepend(heading)
+        |> string.join("\n")
     }
   })
   |> string.join("\n\n")
@@ -147,7 +155,8 @@ pub fn catch_up(
           let at = ts_value(ts)
           case at >. after && at <. before, commands.parse(text) {
             True, commands.NotACommand -> {
-              let files = attachments.from_slack(message.files)
+              let files =
+                attachments.from_slack(message.files, message.attachments)
               Ok(#(
                 "[<@"
                   <> user

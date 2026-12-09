@@ -235,7 +235,7 @@ pub fn incoming(event: event.Event, bot_user: String) -> Result(Incoming, Nil) {
       user:,
       text:,
       mention:,
-      files: attachments.from_slack(files),
+      files: attachments.from_slack(files, shared),
       shared: slack_text.shared(shared, bot_user),
     ))
   }

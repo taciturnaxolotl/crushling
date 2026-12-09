@@ -15,6 +15,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/uri
+import slackline/attachment
 import slackline/file
 
 /// Text up to this size goes into the prompt as well as on the bridge.
@@ -40,9 +41,16 @@ pub type Attachment {
   )
 }
 
-/// The files of a Slack message that can be fetched.
-pub fn from_slack(files: Option(List(file.File))) -> List(Attachment) {
-  option.unwrap(files, [])
+/// The files of a Slack message that can be fetched: its own, and those of
+/// the messages it forwards or links to, which Slack puts on `carried`.
+pub fn from_slack(
+  files: Option(List(file.File)),
+  carried: Option(List(attachment.Attachment)),
+) -> List(Attachment) {
+  let carried =
+    option.unwrap(carried, [])
+    |> list.flat_map(fn(carried) { option.unwrap(carried.files, []) })
+  list.append(option.unwrap(files, []), carried)
   |> list.filter_map(fn(file) {
     case file.id, file.url_private, file.name {
       Some(id), Some(url), Some(name) ->

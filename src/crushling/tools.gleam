@@ -382,7 +382,8 @@ fn line(workspace: Workspace, message: message.Message) -> Result(String, Nil) {
     None, None -> "someone"
   }
   let said = text.prompt_text(option.unwrap(message.text, ""), bot_user)
-  let files = text.files_note(attachments.from_slack(message.files))
+  let files =
+    text.files_note(attachments.from_slack(message.files, message.attachments))
   let thread = case message.reply_count {
     Some(count) if count > 0 ->
       " [thread: " <> int.to_string(count) <> " replies]"

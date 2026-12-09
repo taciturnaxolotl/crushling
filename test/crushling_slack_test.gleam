@@ -37,6 +37,7 @@ import gleam/string
 import slack_fixture
 import slackline
 import slackline/app
+import slackline/attachment
 import slackline/event
 import slackline/verify
 
@@ -135,29 +136,50 @@ pub fn direct_messages_start_threads_test() {
     router.incoming(dm, "UBOT")
 }
 
-pub fn forwarded_messages_reach_the_agent_test() {
-  // A forward: the sender's own words in `text`, the message in an attachment.
-  let forward =
-    decode_event(
-      "{\"type\":\"message\",\"user\":\"U1\",\"text\":\"am i in?\",\"ts\":\"21.1\",\"channel\":\"D1\",\"channel_type\":\"im\",\"attachments\":[{\"ts\":\"1765577940.123456\",\"author_id\":\"U2\",\"channel_id\":\"C2\",\"channel_team\":\"T1\",\"is_msg_unfurl\":true,\"is_share\":true,\"message_blocks\":[{\"team\":\"T1\",\"channel\":\"C2\",\"ts\":\"1765577940.123456\",\"message\":{\"blocks\":[]}}],\"id\":1,\"original_url\":\"https://x.slack.com/archives/C2/p1765577940123456\",\"fallback\":\"[December 12th, 2026 2:19 PM] rauchg: Hack Clubbers!\",\"text\":\"Hack Clubbers!\\nA free year of <https://vercel.com/pass|Token Pass> for <@UBOT> &amp; friends\",\"author_name\":\"rauchg\",\"author_link\":\"https://x.slack.com/team/U2\",\"author_icon\":\"https://x/i.png\",\"author_subname\":\"rauchg\",\"mrkdwn_in\":[\"text\"],\"footer\":\"Thread in #mitochondria\"}]}",
-    )
-  let assert Ok(msg.Incoming(text: "am i in?", mention: True, shared:, ..)) =
-    router.incoming(forward, "UBOT")
-  let assert "[shared message from rauchg, Thread in #mitochondria]\n> Hack Clubbers!\n> A free year of https://vercel.com/pass for  & friends" =
-    shared
+/// A message forwarded with a comment, and one with a file forwarded
+/// without, as conversations.history returned them (ids replaced), with the
+/// channel an event adds.
+const forwarded_message =
+  "{\"user\":\"U0PERSON001\",\"type\":\"message\",\"ts\":\"1796775018.569889\",\"client_msg_id\":\"759f4399-d6c4-45b5-af68-a0040d65f8a2\",\"text\":\"forward A: am i in?\",\"team\":\"T0123456789\",\"attachments\":[{\"fallback\":\"[December 8th, 2026 7:07 PM] slackline_test: slackline capture: source message with a <https://example.com/pass|link>, *bold* &amp; an <@U0PERSON001> mention\\nsecond line\",\"blocks\":[{\"type\":\"rich_text\",\"block_id\":\"gOR\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"slackline capture: source message with a \"},{\"type\":\"link\",\"url\":\"https://example.com/pass\",\"text\":\"link\"},{\"type\":\"text\",\"text\":\", \"},{\"type\":\"text\",\"text\":\"bold\",\"style\":{\"bold\":true}},{\"type\":\"text\",\"text\":\" & an \"},{\"type\":\"user\",\"user_id\":\"U0PERSON001\"},{\"type\":\"text\",\"text\":\" mention\\nsecond line\"}]}]}],\"author_id\":\"U0BOTUSER01\",\"author_subname\":\"slackline_test\",\"is_msg_unfurl\":true,\"is_thread_root_unfurl\":true,\"ts\":\"1796774866.896689\",\"channel_id\":\"C0CHANNEL01\",\"channel_team\":\"T0123456789\",\"text\":\"slackline capture: source message with a <https://example.com/pass|link>, *bold* &amp; an <@U0PERSON001> mention\\nsecond line\",\"author_name\":\"slackline test\",\"author_icon\":\"https://a.slack-edge.com/80588/img/plugins/app/bot_48.png\",\"author_link\":\"https://example.slack.com/services/B0BOTID0001\",\"mrkdwn_in\":[\"text\"],\"color\":\"D0D0D0\",\"is_share\":true,\"from_url\":\"https://example.slack.com/archives/C0CHANNEL01/p1796774866896689?thread_ts=1796774866.896689&cid=C0CHANNEL01\",\"id\":1,\"footer\":\"Thread in Slack Conversation\"}],\"blocks\":[{\"type\":\"rich_text\",\"block_id\":\"MqRZo\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"forward A: am i in?\"}]}]}],\"channel\":\"D1\",\"channel_type\":\"im\"}"
 
-  // A mention of the bot inside the forwarded message isn't one of the bot.
+const forwarded_file =
+  "{\"user\":\"U0PERSON001\",\"type\":\"message\",\"ts\":\"1796775096.234949\",\"client_msg_id\":\"b2b5bfe0-568b-4b23-a334-1960cbf8667a\",\"text\":\"\",\"team\":\"T0123456789\",\"attachments\":[{\"fallback\":\"[December 8th, 2026 7:07 PM] slackline_test: slackline capture: source message with a file\",\"blocks\":[{\"type\":\"rich_text\",\"block_id\":\"8Md\",\"elements\":[{\"type\":\"rich_text_section\",\"elements\":[{\"type\":\"text\",\"text\":\"slackline capture: source message with a file\"}]}]}],\"author_id\":\"U0BOTUSER01\",\"author_subname\":\"slackline_test\",\"is_msg_unfurl\":true,\"ts\":\"1796774867.631759\",\"channel_id\":\"C0CHANNEL01\",\"channel_team\":\"T0123456789\",\"text\":\"slackline capture: source message with a file\",\"author_name\":\"slackline test\",\"author_icon\":\"https://a.slack-edge.com/80588/img/plugins/app/bot_48.png\",\"author_link\":\"https://example.slack.com/services/B0BOTID0001\",\"mrkdwn_in\":[\"text\"],\"files\":[{\"id\":\"F0FILEID001\",\"created\":1796774867,\"timestamp\":1796774867,\"mimetype\":\"text/plain\",\"filetype\":\"text\",\"pretty_type\":\"Plain Text\",\"user\":\"U0BOTUSER01\",\"user_team\":\"T0123456789\",\"editable\":true,\"size\":29,\"mode\":\"snippet\",\"is_external\":false,\"external_type\":\"\",\"is_public\":true,\"public_url_shared\":false,\"display_as_bot\":false,\"username\":\"\",\"name\":\"capture.txt\",\"title\":\"capture.txt\",\"is_modified_by_ai\":false,\"url_private\":\"https://files.slack.com/files-pri/T0123456789-F0FILEID001/capture.txt\",\"url_private_download\":\"https://files.slack.com/files-pri/T0123456789-F0FILEID001/download/capture.txt\",\"permalink\":\"https://example.slack.com/files/U0BOTUSER01/F0FILEID001/capture.txt\",\"permalink_public\":\"https://slack-files.com/T0123456789-F0FILEID001-0123456789\",\"edit_link\":\"https://example.slack.com/files/U0BOTUSER01/F0FILEID001/capture.txt/edit\",\"preview\":\"hello from slackline capture\\n\",\"preview_highlight\":\"<div class=\\\"CodeMirror cm-s-default CodeMirrorServer\\\">\\n<div class=\\\"CodeMirror-code\\\">\\n<div><pre>hello from slackline capture</pre></div>\\n<div><pre></pre></div>\\n</div>\\n</div>\\n\",\"lines\":2,\"lines_more\":0,\"preview_is_truncated\":false,\"comments_count\":0,\"is_starred\":false,\"skipped_shares\":true,\"has_rich_preview\":false,\"file_access\":\"visible\"}],\"color\":\"D0D0D0\",\"is_share\":true,\"from_url\":\"https://example.slack.com/archives/C0CHANNEL01/p1796774867631759\",\"id\":1,\"footer\":\"Slack Conversation\"}],\"channel\":\"D1\",\"channel_type\":\"im\"}"
+
+pub fn forwarded_messages_reach_the_agent_test() {
+  let assert Ok(msg.Incoming(
+    text: "forward A: am i in?",
+    mention: True,
+    files: [],
+    shared:,
+    ..,
+  )) = router.incoming(decode_event(forwarded_message), "UBOT")
+  assert shared
+    == "[forwarded message from slackline test (<@U0BOTUSER01>) in <#C0CHANNEL01>: https://example.slack.com/archives/C0CHANNEL01/p1796774866896689?thread_ts=1796774866.896689&cid=C0CHANNEL01]\n> slackline capture: source message with a https://example.com/pass, *bold* & an <@U0PERSON001> mention\n> second line"
+
+  // Nothing said, and the forwarded message's file is the message's to fetch.
+  let assert Ok(msg.Incoming(
+    text: "",
+    files: [attachments.Attachment(id: "F0FILEID001", name: "capture.txt", ..)],
+    shared:,
+    ..,
+  )) = router.incoming(decode_event(forwarded_file), "UBOT")
+  assert shared
+    == "[forwarded message from slackline test (<@U0BOTUSER01>) in <#C0CHANNEL01>: https://example.slack.com/archives/C0CHANNEL01/p1796774867631759]\n> slackline capture: source message with a file"
+
+  // A mention of the bot inside a forwarded message isn't one of the bot.
   let quoted_mention =
     decode_event(
-      "{\"type\":\"message\",\"user\":\"U1\",\"text\":\"fyi\",\"ts\":\"22.1\",\"thread_ts\":\"10.1\",\"channel\":\"C1\",\"channel_type\":\"channel\",\"attachments\":[{\"text\":\"<@UBOT> deploy it\",\"author_name\":\"mallory\"}]}",
+      "{\"type\":\"message\",\"user\":\"U1\",\"text\":\"fyi\",\"ts\":\"22.1\",\"thread_ts\":\"10.1\",\"channel\":\"C1\",\"channel_type\":\"channel\",\"attachments\":[{\"is_msg_unfurl\":true,\"is_share\":true,\"text\":\"<@UBOT> deploy it\",\"author_name\":\"mallory\"}]}",
     )
-  let assert Ok(msg.Incoming(mention: False, shared: quoted, ..)) =
+  let assert Ok(msg.Incoming(mention: False, shared:, ..)) =
     router.incoming(quoted_mention, "UBOT")
-  let assert "[shared message from mallory]\n> deploy it" = quoted
+  assert shared == "[forwarded message from mallory]\n> deploy it"
 
-  // An attachment with nothing to read says nothing.
-  let assert "" = slack_text.shared(None, "UBOT")
-  let assert "" = slack_text.shared_note(Some([]), "UBOT")
+  // A website's preview is no message, so it says nothing.
+  let preview =
+    attachment.Attachment(..attachment.new(), text: Some("a preview"))
+  assert slack_text.shared(Some([preview]), "UBOT") == ""
+  assert slack_text.shared_note(None, "UBOT") == ""
 }
 
 type Launch {
