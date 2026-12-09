@@ -33,7 +33,6 @@ import crushling/provider
 import crushling/proxy
 import crushling/registry
 import crushling/registry/config as registry_config
-import crushling/registry/incoming as msg
 import crushling/registry/shutdown
 import crushling/render
 import crushling/sandbox_http
@@ -56,6 +55,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/set
 import gleam/string
+import slack_fixture.{said}
 import slackline
 
 @external(erlang, "real_server_ffi", "enabled")
@@ -622,15 +622,13 @@ fn registry_launches_and_idles(wiring: Wiring) -> Nil {
     ))
   process.send(
     r,
-    registry.Received(msg.Incoming(
+    registry.Received(said(
       "C1",
       "10.1",
       "10.1",
       "U1",
       "<@UBOT> Reply with exactly the word DELTA and nothing else. Use no tools.",
       True,
-      [],
-      "",
     )),
   )
   let assert Ok(Launched(launched)) = process.receive(launches, 60_000)
@@ -723,15 +721,13 @@ fn shutdown_cancels_and_stops(wiring: Wiring) -> Nil {
     ))
   process.send(
     r,
-    registry.Received(msg.Incoming(
+    registry.Received(said(
       "C1",
       "20.1",
       "20.1",
       "U1",
       "<@UBOT> Use the bash tool to run: sleep 120\nThen reply DONE.",
       True,
-      [],
-      "",
     )),
   )
   let assert Ok(Launched(launched)) = process.receive(launches, 60_000)

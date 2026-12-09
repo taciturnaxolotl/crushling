@@ -7,7 +7,6 @@ import crushling/people
 import crushling/registry
 import crushling/registry/config as registry_config
 import crushling/registry/gate
-import crushling/registry/incoming as msg
 import crushling/slack/workspace
 import crushling/store
 import crushling/store/schema
@@ -22,6 +21,7 @@ import gleam/option.{None, Some}
 import gleam/set
 import gleam/string
 import mist
+import slack_fixture.{said}
 import slackline
 
 // PARSE -----------------------------------------------------------------------
@@ -221,7 +221,7 @@ fn start_registry(
 }
 
 fn mention(user: String, ts: String) -> registry.Message {
-  registry.Received(msg.Incoming("C1", ts, ts, user, "<@UBOT> hi", True, [], ""))
+  registry.Received(said("C1", ts, ts, user, "<@UBOT> hi", True))
 }
 
 pub fn with_everyone_a_member_launches_and_a_guest_does_not_test() {

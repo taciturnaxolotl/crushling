@@ -14,7 +14,6 @@ import crushling/meta.{DefaultReasoning, Effort, ModelChoice, Thinking}
 import crushling/people
 import crushling/registry
 import crushling/registry/config as registry_config
-import crushling/registry/incoming as msg
 import crushling/sink
 import crushling/slack/action_ref
 import crushling/slack/model_card
@@ -34,6 +33,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/set
 import gleam/string
+import slack_fixture.{said}
 import slackline
 import slackline/block
 import slackline/interaction
@@ -775,16 +775,7 @@ fn start_woken_registry(name: String) {
   // `!model` on an asleep thread wakes it to show the card.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "C1",
-      "1.0",
-      "2.0",
-      "U1",
-      "!model",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("C1", "1.0", "2.0", "U1", "!model", False)),
   )
   let assert Ok(Launched(_)) = process.receive(launches, 2000)
   #(server, launches, thread_key)

@@ -2,6 +2,7 @@
 
 import crushling/instance.{type Instance, Instance}
 import crushling/registry
+import crushling/registry/incoming.{type Incoming, Incoming}
 import crushling/slack/workspace
 import gleam/erlang/process.{type Subject}
 import gleam/option.{type Option, None, Some}
@@ -29,4 +30,25 @@ pub fn only(
       _, _ -> Error(Nil)
     }
   }
+}
+
+/// A message with no files and nothing forwarded.
+pub fn said(
+  channel: String,
+  thread_ts: String,
+  ts: String,
+  user: String,
+  text: String,
+  mention: Bool,
+) -> Incoming {
+  Incoming(
+    channel:,
+    thread_ts:,
+    ts:,
+    user:,
+    text:,
+    mention:,
+    files: [],
+    shared: "",
+  )
 }

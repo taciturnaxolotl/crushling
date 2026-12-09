@@ -9,7 +9,6 @@ import crushling/launcher
 import crushling/people
 import crushling/registry
 import crushling/registry/config as registry_config
-import crushling/registry/incoming as msg
 import crushling/registry/shutdown
 import crushling/slack/workspace
 import crushling/store
@@ -18,6 +17,7 @@ import crushling/thread
 import gleam/erlang/process.{type Subject}
 import gleam/option.{None, Some}
 import gleam/set
+import slack_fixture.{said}
 import slackline
 
 @external(erlang, "crushling_ffi", "mkdir_p")
@@ -107,16 +107,7 @@ fn race_store() -> store.Store {
 }
 
 fn message(thread_ts: String, ts: String, text: String, mention: Bool) {
-  registry.Received(msg.Incoming(
-    "C1",
-    thread_ts,
-    ts,
-    "U1",
-    text,
-    mention,
-    [],
-    "",
-  ))
+  registry.Received(said("C1", thread_ts, ts, "U1", text, mention))
 }
 
 fn next(calls: Subject(Call)) -> Call {

@@ -11,7 +11,6 @@ import crushling/launcher
 import crushling/people
 import crushling/registry
 import crushling/registry/config as registry_config
-import crushling/registry/incoming as msg
 import crushling/slack/action_ref
 import crushling/slack/router
 import crushling/slack/workspace
@@ -32,6 +31,7 @@ import gleam/set
 import gleam/string
 import gleam/uri
 import mist
+import slack_fixture.{said}
 import slackline
 import slackline/interaction
 
@@ -154,16 +154,7 @@ fn asking_thread(
 ) -> broker.Access {
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      channel,
-      "1.0",
-      "1.0",
-      "U1",
-      "hi",
-      True,
-      [],
-      "",
-    )),
+    registry.Received(said(channel, "1.0", "1.0", "U1", "hi", True)),
   )
   let key = key.new("T1", channel, "1.0") |> key.to_string
   broker.vouch(b, key, user)

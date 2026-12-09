@@ -4,7 +4,8 @@
 //// with the sandbox's `crushling-share` helper through `files/route`, which
 //// posts them with `share`.
 ////
-//// Reading reaches any channel the bot is a member of. Posting and sharing
+//// Reading reaches any channel the bot is a member of, and any public
+//// channel, which the bot joins to read. Posting and sharing
 //// only reach the conversation the agent is working in, so an agent can't
 //// speak anywhere its people didn't put it.
 
@@ -169,12 +170,13 @@ fn all() -> List(Tool) {
       ),
       enabled: always,
       run: fn(ctx, arguments) {
-        read(ctx.workspace, ctx.here, limit_arg(arguments))
+        workspace.read(ctx.workspace, ctx.here, "", "")
+        |> result.map(transcript(ctx.workspace, _, limit_arg(arguments)))
       },
     ),
     Tool(
       name: "read_channel",
-      description: "Read recent messages in a Slack channel you are a member of, or one thread in it. Find channels with list_channels.",
+      description: "Read recent messages in a Slack channel, or one thread in it: any channel you are a member of (list_channels finds them), and any public channel, which you join to read it.",
       schema: schema(
         [
           #("channel", "string", "The channel id, like C0123456789."),
@@ -196,14 +198,9 @@ fn all() -> List(Tool) {
         case string_arg(arguments, "channel") {
           "" -> Error("give the channel's id")
           channel ->
-            read(
-              ctx.workspace,
-              conversation.from_slack(
-                channel,
-                string_arg(arguments, "thread_ts"),
-              ),
-              limit_arg(arguments),
-            )
+            conversation.from_slack(channel, string_arg(arguments, "thread_ts"))
+            |> workspace.read_joining(ctx.workspace, _)
+            |> result.map(transcript(ctx.workspace, _, limit_arg(arguments)))
         }
       },
     ),
@@ -359,16 +356,16 @@ fn ask(subject: Subject(a), make: fn(Subject(b)) -> a) -> Result(b, String) {
   |> result.replace_error("the agent's thread didn't answer in time")
 }
 
-fn read(
+/// The last `limit` of `messages`, a line each, for an agent to read.
+fn transcript(
   workspace: Workspace,
-  place: Conversation,
+  messages: List(message.Message),
   limit: Int,
-) -> Result(String, String) {
-  use messages <- result.try(workspace.read(workspace, place, "", ""))
+) -> String {
   let messages = list.drop(messages, int.max(list.length(messages) - limit, 0))
   case list.filter_map(messages, fn(m) { line(workspace, m) }) {
-    [] -> Ok("(no messages)")
-    lines -> Ok(string.join(lines, "\n"))
+    [] -> "(no messages)"
+    lines -> string.join(lines, "\n")
   }
 }
 

@@ -46,7 +46,8 @@ have `--dial` (put `~/.local/state/crushling-dev` first on `PATH`, or set
 The Slack app needs Socket Mode, the `app_mention` and `message.channels`,
 `message.groups`, `message.im` events, and the scopes `app_mentions:read`,
 `chat:write`, `code_channels:manage`, `files:read`, `files:write`,
-`channels:history`, `channels:read`, `groups:history`, `groups:read`,
+`channels:history`, `channels:join`, `channels:read`, `groups:history`,
+`groups:read`,
 `im:history`, `users:read`, and the `code_channels` feature;
 `docs/slack-manifest.yaml` has it all.
 
@@ -86,7 +87,9 @@ Each agent gets a `slack` MCP server from the bridge (`crushling/mcp`,
 `list_channels`, `user_info`, `post_message`, and
 `open_code_channel`, which lets the agent move its work to a code channel
 itself, with a task name for the title. Reading reaches any channel the bot
-is in; posting and sharing only reach the conversation the agent is in.
+is in, and any public channel, which the bot joins when an agent first reads
+it (`channels:join`); posting and sharing only reach the conversation the
+agent is in.
 
 The tools are served on the sandbox server (below), one endpoint per thread
 at `/mcp/<thread>`, with a bearer token derived from a secret in

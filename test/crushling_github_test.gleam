@@ -17,7 +17,6 @@ import crushling/people
 import crushling/proxy/meter
 import crushling/registry
 import crushling/registry/config as registry_config
-import crushling/registry/incoming as msg
 import crushling/slack/action_ref
 import crushling/slack/workspace
 import crushling/store
@@ -42,6 +41,7 @@ import gleam/set
 import gleam/string
 import gleam/uri
 import mist
+import slack_fixture.{said}
 import slackline
 import slackline/block
 import slackline/view
@@ -650,16 +650,7 @@ pub fn connecting_from_a_thread_saves_the_account_test() {
   // A DM is heard without a mention.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "D1",
-      "1.0",
-      "1.0",
-      "U1",
-      "!github",
-      True,
-      [],
-      "",
-    )),
+    registry.Received(said("D1", "1.0", "1.0", "U1", "!github", True)),
   )
   let assert Ok(accounts.Account(login: "octo", ..)) = eventually(s, "U1", 50)
   let assert Ok(_) = home_with(calls, "octo", 2000)

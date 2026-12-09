@@ -54,8 +54,8 @@ pub type Config {
 
 /// The bot scopes the app asks for, as in `docs/slack-manifest.yaml`.
 pub const scopes = [
-  "app_mentions:read", "assistant:write", "channels:history", "channels:read",
-  "groups:history", "groups:read", "im:history", "chat:write",
+  "app_mentions:read", "assistant:write", "channels:history", "channels:join",
+  "channels:read", "groups:history", "groups:read", "im:history", "chat:write",
   "code_channels:manage", "files:read", "files:write", "users:read",
 ]
 

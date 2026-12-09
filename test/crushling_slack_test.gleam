@@ -34,7 +34,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/set
 import gleam/string
-import slack_fixture
+import slack_fixture.{said}
 import slackline
 import slackline/app
 import slackline/attachment
@@ -77,16 +77,8 @@ pub fn mention_starts_a_thread_test() {
     decode_event(
       "{\"type\":\"app_mention\",\"user\":\"U1\",\"text\":\"<@UBOT> hi\",\"ts\":\"10.1\",\"channel\":\"C1\",\"event_ts\":\"10.1\"}",
     )
-  let assert Ok(msg.Incoming(
-    "C1",
-    "10.1",
-    "10.1",
-    "U1",
-    "<@UBOT> hi",
-    True,
-    [],
-    "",
-  )) = router.incoming(mention, "UBOT")
+  assert router.incoming(mention, "UBOT")
+    == Ok(said("C1", "10.1", "10.1", "U1", "<@UBOT> hi", True))
 
   let in_thread =
     decode_event(
@@ -101,8 +93,8 @@ pub fn thread_replies_route_test() {
     decode_event(
       "{\"type\":\"message\",\"user\":\"U1\",\"text\":\"more\",\"ts\":\"12.1\",\"thread_ts\":\"10.1\",\"channel\":\"C1\",\"channel_type\":\"channel\"}",
     )
-  let assert Ok(msg.Incoming("C1", "10.1", "12.1", "U1", "more", False, [], "")) =
-    router.incoming(reply, "UBOT")
+  assert router.incoming(reply, "UBOT")
+    == Ok(said("C1", "10.1", "12.1", "U1", "more", False))
 
   // The app_mention for the same message is the one that counts.
   let mentioning =
@@ -132,8 +124,8 @@ pub fn direct_messages_start_threads_test() {
     decode_event(
       "{\"type\":\"message\",\"user\":\"U1\",\"text\":\"hi\",\"ts\":\"20.1\",\"channel\":\"D1\",\"channel_type\":\"im\"}",
     )
-  let assert Ok(msg.Incoming("D1", "20.1", "20.1", "U1", "hi", True, [], "")) =
-    router.incoming(dm, "UBOT")
+  assert router.incoming(dm, "UBOT")
+    == Ok(said("D1", "20.1", "20.1", "U1", "hi", True))
 }
 
 /// A message forwarded with a comment, and one with a file forwarded
@@ -154,7 +146,7 @@ pub fn forwarded_messages_reach_the_agent_test() {
     ..,
   )) = router.incoming(decode_event(forwarded_message), "UBOT")
   assert shared
-    == "[forwarded message from slackline test (<@U0BOTUSER01>) in <#C0CHANNEL01>: https://example.slack.com/archives/C0CHANNEL01/p1796774866896689?thread_ts=1796774866.896689&cid=C0CHANNEL01]\n> slackline capture: source message with a https://example.com/pass, *bold* & an <@U0PERSON001> mention\n> second line"
+    == "[forwarded message from slackline test (<@U0BOTUSER01>) in <#C0CHANNEL01>: https://example.slack.com/archives/C0CHANNEL01/p1796774866896689?thread_ts=1796774866.896689&cid=C0CHANNEL01]\n[read it and its replies with read_channel: channel C0CHANNEL01, thread_ts 1796774866.896689]\n> slackline capture: source message with a https://example.com/pass, *bold* & an <@U0PERSON001> mention\n> second line"
 
   // Nothing said, and the forwarded message's file is the message's to fetch.
   let assert Ok(msg.Incoming(
@@ -164,7 +156,7 @@ pub fn forwarded_messages_reach_the_agent_test() {
     ..,
   )) = router.incoming(decode_event(forwarded_file), "UBOT")
   assert shared
-    == "[forwarded message from slackline test (<@U0BOTUSER01>) in <#C0CHANNEL01>: https://example.slack.com/archives/C0CHANNEL01/p1796774867631759]\n> slackline capture: source message with a file"
+    == "[forwarded message from slackline test (<@U0BOTUSER01>) in <#C0CHANNEL01>: https://example.slack.com/archives/C0CHANNEL01/p1796774867631759]\n[read it and its replies with read_channel: channel C0CHANNEL01, thread_ts 1796774867.631759]\n> slackline capture: source message with a file"
 
   // A mention of the bot inside a forwarded message isn't one of the bot.
   let quoted_mention =
@@ -295,7 +287,7 @@ fn start_registry_as(
 }
 
 fn message(user: String, ts: String, text: String, mention: Bool) {
-  registry.Received(msg.Incoming("C1", "10.1", ts, user, text, mention, [], ""))
+  registry.Received(said("C1", "10.1", ts, user, text, mention))
 }
 
 pub fn registry_routing_test() {
@@ -334,32 +326,14 @@ pub fn replies_resume_threads_from_before_a_restart_test() {
   // C9's thread has a workspace on disk, but this registry never saw it.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "C9",
-      "1.0",
-      "5.0",
-      "U1",
-      "more",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("C9", "1.0", "5.0", "U1", "more", False)),
   )
   let assert Ok(Launched(key)) = process.receive(launches, 1000)
   let assert True = key == k("C9", "1.0")
   // A reply in a thread with no workspace is still ignored.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "C8",
-      "1.0",
-      "5.0",
-      "U1",
-      "more",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("C8", "1.0", "5.0", "U1", "more", False)),
   )
   let assert Error(Nil) = process.receive(launches, 100)
   Nil
@@ -398,7 +372,7 @@ pub fn follow_mode_test() {
   put_meta(s, "C7", "1.0", meta.Meta(..meta.new(False), cursor: "3.0"))
   let r = start_registry_in(launches, s, None)
   let reply = fn(ts, text, mention) {
-    registry.Received(msg.Incoming("C7", "1.0", ts, "U1", text, mention, [], ""))
+    registry.Received(said("C7", "1.0", ts, "U1", text, mention))
   }
   // A plain reply is chatter for the next turn, not a prompt.
   process.send(r, reply("4.0", "just talking", False))
@@ -410,32 +384,14 @@ pub fn follow_mode_test() {
   // A thread started from its first message follows every reply.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "C6",
-      "2.0",
-      "2.0",
-      "U1",
-      "<@UBOT> go",
-      True,
-      [],
-      "",
-    )),
+    registry.Received(said("C6", "2.0", "2.0", "U1", "<@UBOT> go", True)),
   )
   let assert Ok(Launched(key)) = process.receive(launches, 1000)
   let assert meta.Meta(follow: True, ..) = get_meta(s, key)
   // Mentioned partway into a thread: answers mentions only.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "C5",
-      "2.0",
-      "2.5",
-      "U1",
-      "<@UBOT> hi",
-      True,
-      [],
-      "",
-    )),
+    registry.Received(said("C5", "2.0", "2.5", "U1", "<@UBOT> hi", True)),
   )
   let assert Ok(Launched(key)) = process.receive(launches, 1000)
   let assert meta.Meta(follow: False, ..) = get_meta(s, key)
@@ -455,32 +411,14 @@ pub fn code_channel_messages_reach_their_thread_test() {
   // Top-level chatter in another channel reaches nobody.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "C4",
-      "8.0",
-      "8.0",
-      "U1",
-      "hello all",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("C4", "8.0", "8.0", "U1", "hello all", False)),
   )
   let assert Error(Nil) = process.receive(launches, 100)
   // In the code channel, an unmentioned top-level message is a prompt for
   // the thread that moved there.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "CCODE",
-      "9.0",
-      "9.0",
-      "U1",
-      "now the tests",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("CCODE", "9.0", "9.0", "U1", "now the tests", False)),
   )
   let assert Ok(Launched(key)) = process.receive(launches, 1000)
   let assert True = key == k("C9", "1.0")
@@ -504,7 +442,7 @@ pub fn pause_and_resume_test() {
   put_meta(s, "C9", "1.0", meta.new(True))
   let r = start_registry_in(launches, s, None)
   let say = fn(ts, text, mention) {
-    registry.Received(msg.Incoming("C9", "1.0", ts, "U1", text, mention, [], ""))
+    registry.Received(said("C9", "1.0", ts, "U1", text, mention))
   }
   // Pausing a thread that is asleep only changes what it listens to.
   process.send(r, say("2.0", "!pause", False))
@@ -548,30 +486,12 @@ pub fn paused_code_channels_need_a_mention_test() {
   let r = start_registry_in(launches, s, None)
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "CPAUSE",
-      "9.0",
-      "9.0",
-      "U1",
-      "hey",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("CPAUSE", "9.0", "9.0", "U1", "hey", False)),
   )
   let assert Error(Nil) = process.receive(launches, 100)
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "CPAUSE",
-      "9.1",
-      "9.1",
-      "U1",
-      "<@UBOT> hey",
-      True,
-      [],
-      "",
-    )),
+    registry.Received(said("CPAUSE", "9.1", "9.1", "U1", "<@UBOT> hey", True)),
   )
   let assert Ok(Launched(_)) = process.receive(launches, 1000)
   Nil
@@ -588,7 +508,7 @@ pub fn the_seeded_request_is_not_run_twice_test() {
   )
   let r = start_registry_in(launches, s, None)
   let say = fn(ts, text, mention) {
-    registry.Received(msg.Incoming("CSEED", ts, ts, "U1", text, mention, [], ""))
+    registry.Received(said("CSEED", ts, ts, "U1", text, mention))
   }
   // Slack's copy of the request, mention and all.
   process.send(r, say("100.5", "<@UBOT> fix it", True))
@@ -637,16 +557,7 @@ pub fn done_archives_the_code_channel_test() {
   let r = start_registry_in(launches, s, None)
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "CDONE",
-      "50.0",
-      "50.0",
-      "U1",
-      "!done",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("CDONE", "50.0", "50.0", "U1", "!done", False)),
   )
   process.sleep(100)
   let assert Error(Nil) = process.receive(launches, 50)
@@ -662,16 +573,7 @@ pub fn late_deliveries_are_not_run_again_test() {
   put_meta(s, "C9", "1.0", meta.Meta(..meta.new(True), cursor: "5.0"))
   let r = start_registry_in(launches, s, None)
   let say = fn(ts) {
-    registry.Received(msg.Incoming(
-      "C9",
-      "1.0",
-      ts,
-      "U1",
-      "<@UBOT> again?",
-      True,
-      [],
-      "",
-    ))
+    registry.Received(said("C9", "1.0", ts, "U1", "<@UBOT> again?", True))
   }
   process.send(r, say("4.0"))
   let assert Error(Nil) = process.receive(launches, 100)
@@ -689,16 +591,7 @@ pub fn messages_wait_while_a_code_channel_opens_test() {
   // went.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "CNEW",
-      "5.0",
-      "5.0",
-      "U1",
-      "<@UBOT> go",
-      True,
-      [],
-      "",
-    )),
+    registry.Received(said("CNEW", "5.0", "5.0", "U1", "<@UBOT> go", True)),
   )
   let assert Error(Nil) = process.receive(launches, 400)
   process.send(
@@ -902,46 +795,19 @@ pub fn threads_under_their_old_key_move_to_the_new_one_test() {
   // A plain reply: the thread follows along, as its old meta says.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "C9",
-      "1.0",
-      "3.0",
-      "U1",
-      "more",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("C9", "1.0", "3.0", "U1", "more", False)),
   )
   let assert Ok(Launched(launched)) = process.receive(launches, 1000)
   let assert True = launched == new
   // A thread nobody knew under either key stays unknown.
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "C8",
-      "1.0",
-      "5.0",
-      "U1",
-      "hm",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("C8", "1.0", "5.0", "U1", "hm", False)),
   )
   let assert Error(Nil) = process.receive(launches, 100)
   process.send(
     r,
-    registry.Received(msg.Incoming(
-      "C5",
-      "1.0",
-      "6.0",
-      "U1",
-      "mine?",
-      False,
-      [],
-      "",
-    )),
+    registry.Received(said("C5", "1.0", "6.0", "U1", "mine?", False)),
   )
   let assert Error(Nil) = process.receive(launches, 100)
   Nil
@@ -982,16 +848,7 @@ fn migrating_registry(root: String, s: store.Store, rekey_fails: Bool) {
 }
 
 fn reply_in(channel: String, ts: String) {
-  registry.Received(msg.Incoming(
-    channel,
-    "1.0",
-    ts,
-    "U1",
-    "more",
-    False,
-    [],
-    "",
-  ))
+  registry.Received(said(channel, "1.0", ts, "U1", "more", False))
 }
 
 pub fn a_registry_moves_no_old_threads_itself_test() {

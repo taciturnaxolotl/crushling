@@ -9,6 +9,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/uri
 import slackline/attachment
 import slackline/message
 
@@ -101,16 +102,39 @@ pub fn shared(
       <> part(carried.channel_id, " in <#", ">")
       <> part(carried.from_url, ": ", "")
       <> "]"
-    case prompt_text(option.unwrap(carried.text, ""), bot_user) {
-      "" -> heading
-      said ->
-        string.split(said, "\n")
-        |> list.map(fn(line) { "> " <> line })
-        |> list.prepend(heading)
-        |> string.join("\n")
+    let how = case carried.channel_id, thread_ts(carried) {
+      Some(channel), Some(ts) -> [
+        "[read it and its replies with read_channel: channel "
+        <> channel
+        <> ", thread_ts "
+        <> ts
+        <> "]",
+      ]
+      _, _ -> []
     }
+    let quoted = case prompt_text(option.unwrap(carried.text, ""), bot_user) {
+      "" -> []
+      said -> string.split(said, "\n") |> list.map(fn(line) { "> " <> line })
+    }
+    string.join([heading, ..list.append(how, quoted)], "\n")
   })
   |> string.join("\n\n")
+}
+
+/// The root of the thread a carried message is in, which its link names, or
+/// its own ts when it is in none.
+fn thread_ts(carried: attachment.Attachment) -> Option(String) {
+  let linked =
+    option.to_result(carried.from_url, Nil)
+    |> result.try(uri.parse)
+    |> result.try(fn(url) { option.to_result(url.query, Nil) })
+    |> result.try(uri.parse_query)
+    |> result.try(list.key_find(_, "thread_ts"))
+  case linked, carried.ts {
+    Ok(ts), _ -> Some(ts)
+    Error(Nil), Some(attachment.StringTs(ts)) -> Some(ts)
+    Error(Nil), _ -> None
+  }
 }
 
 /// `shared` on a line of its own after a message, or "".

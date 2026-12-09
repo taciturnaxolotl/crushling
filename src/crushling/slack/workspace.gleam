@@ -398,6 +398,43 @@ pub fn read(
   after_ts: String,
   before_ts: String,
 ) -> Result(List(message.Message), String) {
+  fetch(workspace, place, after_ts, before_ts) |> result.map_error(describe)
+}
+
+/// `read` all of a conversation an agent asked for. Slack lets a bot read
+/// only where it is a member, so a public channel it isn't in is joined first.
+pub fn read_joining(
+  workspace: Workspace,
+  place: Conversation,
+) -> Result(List(message.Message), String) {
+  case fetch(workspace, place, "", "") {
+    Error(slackline.ApiError(error: "not_in_channel", ..)) -> {
+      use _ <- result.try(join(workspace, place.channel))
+      read(workspace, place, "", "")
+    }
+    fetched -> result.map_error(fetched, describe)
+  }
+}
+
+fn join(workspace: Workspace, channel: String) -> Result(Nil, String) {
+  conversations.join(channel:)
+  |> httpc.send(workspace.client)
+  |> result.replace(Nil)
+  |> result.map_error(fn(error) {
+    "you aren't in <#"
+    <> channel
+    <> "> and couldn't join it ("
+    <> describe(error)
+    <> "); ask someone there to add you with /invite"
+  })
+}
+
+fn fetch(
+  workspace: Workspace,
+  place: Conversation,
+  after_ts: String,
+  before_ts: String,
+) -> Result(List(message.Message), slackline.Error) {
   let channel = place.channel
   case place.thread {
     None -> {
@@ -422,7 +459,6 @@ pub fn read(
       |> httpc.send(workspace.client)
       |> result.map(fn(response) { option.unwrap(response.messages, []) })
   }
-  |> result.map_error(describe)
 }
 
 /// What people said in `place` between `after_ts` (exclusive; "" for the
