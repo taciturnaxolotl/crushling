@@ -17,6 +17,9 @@ pub type Incoming {
     /// start a thread and always reaches the agent.
     mention: Bool,
     files: List(Attachment),
+    /// What the message forwards of other messages, as `text.shared` puts
+    /// it; nobody here said it, so it is no part of `text`.
+    shared: String,
   )
 }
 

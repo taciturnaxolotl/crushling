@@ -411,7 +411,7 @@ fn serve(state: State, message: Message) -> State {
         int.to_string(ms / 1000)
         <> "."
         <> string.pad_start(int.to_string(ms % 1000 * 1000), 6, "0")
-      received(state, Incoming(channel, "", ts, user, text, True, []), 0)
+      received(state, Incoming(channel, "", ts, user, text, True, [], ""), 0)
     }
     GitHubBroker(reply) -> {
       process.send(reply, state.broker)
@@ -800,7 +800,8 @@ fn stop_requested(
   user: String,
 ) -> State {
   let config = state.config
-  let incoming = Incoming(channel, thread_ts, thread_ts, user, "", False, [])
+  let incoming =
+    Incoming(channel, thread_ts, thread_ts, user, "", False, [], "")
   // A code channel's session has no thread.
   let #(state, origin) = case thread_ts {
     "" -> {

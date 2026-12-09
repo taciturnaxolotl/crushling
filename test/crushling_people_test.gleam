@@ -221,7 +221,7 @@ fn start_registry(
 }
 
 fn mention(user: String, ts: String) -> registry.Message {
-  registry.Received(msg.Incoming("C1", ts, ts, user, "<@UBOT> hi", True, []))
+  registry.Received(msg.Incoming("C1", ts, ts, user, "<@UBOT> hi", True, [], ""))
 }
 
 pub fn with_everyone_a_member_launches_and_a_guest_does_not_test() {

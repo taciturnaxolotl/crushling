@@ -622,17 +622,16 @@ fn registry_launches_and_idles(wiring: Wiring) -> Nil {
     ))
   process.send(
     r,
-    registry.Received(
-      msg.Incoming(
-        "C1",
-        "10.1",
-        "10.1",
-        "U1",
-        "<@UBOT> Reply with exactly the word DELTA and nothing else. Use no tools.",
-        True,
-        [],
-      ),
-    ),
+    registry.Received(msg.Incoming(
+      "C1",
+      "10.1",
+      "10.1",
+      "U1",
+      "<@UBOT> Reply with exactly the word DELTA and nothing else. Use no tools.",
+      True,
+      [],
+      "",
+    )),
   )
   let assert Ok(Launched(launched)) = process.receive(launches, 60_000)
   let assert True = launched == key
@@ -724,17 +723,16 @@ fn shutdown_cancels_and_stops(wiring: Wiring) -> Nil {
     ))
   process.send(
     r,
-    registry.Received(
-      msg.Incoming(
-        "C1",
-        "20.1",
-        "20.1",
-        "U1",
-        "<@UBOT> Use the bash tool to run: sleep 120\nThen reply DONE.",
-        True,
-        [],
-      ),
-    ),
+    registry.Received(msg.Incoming(
+      "C1",
+      "20.1",
+      "20.1",
+      "U1",
+      "<@UBOT> Use the bash tool to run: sleep 120\nThen reply DONE.",
+      True,
+      [],
+      "",
+    )),
   )
   let assert Ok(Launched(launched)) = process.receive(launches, 60_000)
   let assert True = launched == key

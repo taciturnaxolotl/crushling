@@ -650,9 +650,16 @@ pub fn connecting_from_a_thread_saves_the_account_test() {
   // A DM is heard without a mention.
   process.send(
     r,
-    registry.Received(
-      msg.Incoming("D1", "1.0", "1.0", "U1", "!github", True, []),
-    ),
+    registry.Received(msg.Incoming(
+      "D1",
+      "1.0",
+      "1.0",
+      "U1",
+      "!github",
+      True,
+      [],
+      "",
+    )),
   )
   let assert Ok(accounts.Account(login: "octo", ..)) = eventually(s, "U1", 50)
   let assert Ok(_) = home_with(calls, "octo", 2000)

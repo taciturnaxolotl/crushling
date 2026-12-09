@@ -154,7 +154,16 @@ fn asking_thread(
 ) -> broker.Access {
   process.send(
     r,
-    registry.Received(msg.Incoming(channel, "1.0", "1.0", "U1", "hi", True, [])),
+    registry.Received(msg.Incoming(
+      channel,
+      "1.0",
+      "1.0",
+      "U1",
+      "hi",
+      True,
+      [],
+      "",
+    )),
   )
   let key = key.new("T1", channel, "1.0") |> key.to_string
   broker.vouch(b, key, user)

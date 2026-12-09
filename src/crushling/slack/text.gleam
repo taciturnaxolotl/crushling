@@ -6,9 +6,10 @@ import crushling/commands
 import gleam/float
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import slackline/attachment
 import slackline/message
 
 /// Turn the text of a Slack message into a prompt: drop mentions of the bot,
@@ -74,6 +75,47 @@ pub fn files_note(files: List(Attachment)) -> String {
   }
 }
 
+/// What a message carries of other messages: one it forwards, or a link's
+/// preview. Each is named by who wrote it and where, with its text quoted,
+/// since nobody in this conversation said it. "" when it carries none.
+pub fn shared(
+  attachments: Option(List(attachment.Attachment)),
+  bot_user: String,
+) -> String {
+  option.unwrap(attachments, [])
+  |> list.filter_map(fn(shared) {
+    case prompt_text(option.unwrap(shared.text, ""), bot_user) {
+      "" -> Error(Nil)
+      said -> {
+        let clean = fn(part) { prompt_text(option.unwrap(part, ""), bot_user) }
+        let heading = case clean(shared.author_name), clean(shared.footer) {
+          "", "" -> "[shared message]"
+          who, "" -> "[shared message from " <> who <> "]"
+          "", where -> "[shared message, " <> where <> "]"
+          who, where -> "[shared message from " <> who <> ", " <> where <> "]"
+        }
+        let quoted =
+          string.split(said, "\n")
+          |> list.map(fn(line) { "> " <> line })
+          |> string.join("\n")
+        Ok(heading <> "\n" <> quoted)
+      }
+    }
+  })
+  |> string.join("\n\n")
+}
+
+/// `shared` on a line of its own after a message, or "".
+pub fn shared_note(
+  attachments: Option(List(attachment.Attachment)),
+  bot_user: String,
+) -> String {
+  case shared(attachments, bot_user) {
+    "" -> ""
+    shared -> "\n" <> shared
+  }
+}
+
 /// What a prompt says of what came before it, and the earlier files.
 pub type CatchUp {
   CatchUp(text: String, earlier: List(Earlier))
@@ -111,7 +153,8 @@ pub fn catch_up(
                   <> user
                   <> ">] "
                   <> prompt_text(text, bot_user)
-                  <> files_note(files),
+                  <> files_note(files)
+                  <> shared_note(message.attachments, bot_user),
                 Earlier(ts, files),
               ))
             }

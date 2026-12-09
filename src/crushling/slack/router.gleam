@@ -16,6 +16,7 @@ import crushling/registry
 import crushling/registry/incoming.{type Incoming}
 import crushling/registry/tailnet
 import crushling/slack/model_card
+import crushling/slack/text as slack_text
 import crushling/slack/workspace.{type Workspace}
 import crushling/sys
 import gleam/erlang/process
@@ -225,6 +226,7 @@ pub fn incoming(event: event.Event, bot_user: String) -> Result(Incoming, Nil) {
     text,
     mention,
     files: Option(List(file.File)),
+    shared,
   ) {
     Ok(incoming.Incoming(
       channel:,
@@ -234,6 +236,7 @@ pub fn incoming(event: event.Event, bot_user: String) -> Result(Incoming, Nil) {
       text:,
       mention:,
       files: attachments.from_slack(files),
+      shared: slack_text.shared(shared, bot_user),
     ))
   }
   case event {
@@ -246,6 +249,7 @@ pub fn incoming(event: event.Event, bot_user: String) -> Result(Incoming, Nil) {
       bot_id: None,
       subtype: None,
       files:,
+      attachments: shared,
       ..,
     ) ->
       message(
@@ -256,6 +260,7 @@ pub fn incoming(event: event.Event, bot_user: String) -> Result(Incoming, Nil) {
         text,
         True,
         files,
+        shared,
       )
     event.MessageEvent(event.PlainMessage(
       channel:,
@@ -266,6 +271,7 @@ pub fn incoming(event: event.Event, bot_user: String) -> Result(Incoming, Nil) {
       channel_type:,
       bot_id: None,
       files:,
+      attachments: shared,
       ..,
     )) ->
       case mentions_bot(text), thread_ts, channel_type {
@@ -281,12 +287,14 @@ pub fn incoming(event: event.Event, bot_user: String) -> Result(Incoming, Nil) {
             text,
             True,
             files,
+            shared,
           )
         False, Some(root), _ ->
-          message(channel, root, ts, user, text, False, files)
+          message(channel, root, ts, user, text, False, files, shared)
         // Top-level chatter, which only reaches the agent in one of its
         // code channels.
-        False, None, _ -> message(channel, ts, ts, user, text, False, files)
+        False, None, _ ->
+          message(channel, ts, ts, user, text, False, files, shared)
       }
     // A message with files attached, when Slack gives it its own subtype.
     event.MessageEvent(event.FileShareMessage(
@@ -313,6 +321,7 @@ pub fn incoming(event: event.Event, bot_user: String) -> Result(Incoming, Nil) {
             text,
             channel_type == Some(event.Im) && thread_ts == None,
             files,
+            None,
           )
       }
     }

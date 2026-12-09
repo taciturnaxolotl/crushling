@@ -388,7 +388,8 @@ fn line(workspace: Workspace, message: message.Message) -> Result(String, Nil) {
       " [thread: " <> int.to_string(count) <> " replies]"
     _ -> ""
   }
-  Ok("[" <> ts <> "] " <> who <> ": " <> said <> files <> thread)
+  let shared = text.shared_note(message.attachments, bot_user)
+  Ok("[" <> ts <> "] " <> who <> ": " <> said <> files <> thread <> shared)
 }
 
 fn list_channels(workspace: Workspace) -> Result(String, String) {

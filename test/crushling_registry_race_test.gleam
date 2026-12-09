@@ -107,7 +107,16 @@ fn race_store() -> store.Store {
 }
 
 fn message(thread_ts: String, ts: String, text: String, mention: Bool) {
-  registry.Received(msg.Incoming("C1", thread_ts, ts, "U1", text, mention, []))
+  registry.Received(msg.Incoming(
+    "C1",
+    thread_ts,
+    ts,
+    "U1",
+    text,
+    mention,
+    [],
+    "",
+  ))
 }
 
 fn next(calls: Subject(Call)) -> Call {

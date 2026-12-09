@@ -775,9 +775,16 @@ fn start_woken_registry(name: String) {
   // `!model` on an asleep thread wakes it to show the card.
   process.send(
     r,
-    registry.Received(
-      msg.Incoming("C1", "1.0", "2.0", "U1", "!model", False, []),
-    ),
+    registry.Received(msg.Incoming(
+      "C1",
+      "1.0",
+      "2.0",
+      "U1",
+      "!model",
+      False,
+      [],
+      "",
+    )),
   )
   let assert Ok(Launched(_)) = process.receive(launches, 2000)
   #(server, launches, thread_key)
