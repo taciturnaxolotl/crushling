@@ -267,7 +267,8 @@ pub fn tools_reach_the_thread_s_own_workspace_test() {
   let assert Ok(teams) =
     instance.start(shared(s, dir, process.new_subject(), "http://x/api", None))
   let assert Ok([]) = instance.start_stored(teams, s)
-  let context = instance.tools_context(teams, s, tools.Features(tailnet: False))
+  let context =
+    instance.tools_context(teams, s, tools.Features(tailnet: False), dir)
   let assert Ok(a) = context.workspace("TA-C1-1.0")
   let assert "UBOTTA" = workspace.bot_user(a)
   let assert Ok(b) = context.workspace("TB-C1-1.0")

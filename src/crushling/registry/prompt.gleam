@@ -55,10 +55,7 @@ pub fn build(
     workspace.keep_earlier(workspace, earlier, keep)
   let #(files, seen) =
     workspace.keep_attachments(workspace, message.files, keep)
-  let from = case incoming.is_dm(message.channel) {
-    True -> ""
-    False -> "From <@" <> message.user <> ">:\n"
-  }
+  let from = "From <@" <> message.user <> ">:\n"
   let prompt =
     [context, earlier_files, from <> request, message.shared, files]
     |> list.filter(fn(part) { string.trim(part) != "" })

@@ -156,6 +156,7 @@ pub fn run(config: Config) -> Result(Int, String) {
       teams,
       store,
       tools.Features(tailnet: tailnet != option.None),
+      root,
     )
   // Every agent reaches the bridge here: its tunnel, its inference, its
   // Slack tools and its files.

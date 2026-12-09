@@ -11,9 +11,11 @@
 
 import crushling/attachments
 import crushling/conversation.{type Conversation}
+import crushling/files
 import crushling/mcp
 import crushling/slack/text
 import crushling/slack/workspace.{type Workspace}
+import crushling/sys
 import crushling/thread
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -43,6 +45,8 @@ pub type Context {
     ask_tailnet: fn(String, String) -> Result(String, String),
     /// What this bridge offers, which decides the tools.
     features: Features,
+    /// Where threads' files are kept, as `files.dir` has it.
+    files_root: String,
   )
 }
 
@@ -158,21 +162,9 @@ fn all() -> List(Tool) {
     Tool(
       name: "read_conversation",
       description: "Read the Slack conversation you are working in (the thread, or the code channel once the work moved there), oldest first, including your own replies.",
-      schema: schema(
-        [
-          #(
-            "limit",
-            "integer",
-            "How many recent messages; default 30, at most 200.",
-          ),
-        ],
-        [],
-      ),
+      schema: schema(reading_arguments, []),
       enabled: always,
-      run: fn(ctx, arguments) {
-        workspace.read(ctx.workspace, ctx.here, "", "")
-        |> result.map(transcript(ctx.workspace, _, limit_arg(arguments)))
-      },
+      run: fn(ctx, arguments) { reading(ctx, ctx.here, arguments) },
     ),
     Tool(
       name: "read_channel",
@@ -185,11 +177,7 @@ fn all() -> List(Tool) {
             "string",
             "A thread's root ts, to read that thread instead of the channel.",
           ),
-          #(
-            "limit",
-            "integer",
-            "How many recent messages; default 30, at most 200.",
-          ),
+          ..reading_arguments
         ],
         ["channel"],
       ),
@@ -199,8 +187,7 @@ fn all() -> List(Tool) {
           "" -> Error("give the channel's id")
           channel ->
             conversation.from_slack(channel, string_arg(arguments, "thread_ts"))
-            |> workspace.read_joining(ctx.workspace, _)
-            |> result.map(transcript(ctx.workspace, _, limit_arg(arguments)))
+            |> reading(ctx, _, arguments)
         }
       },
     ),
@@ -356,25 +343,132 @@ fn ask(subject: Subject(a), make: fn(Subject(b)) -> a) -> Result(b, String) {
   |> result.replace_error("the agent's thread didn't answer in time")
 }
 
-/// The last `limit` of `messages`, a line each, for an agent to read.
-fn transcript(
-  workspace: Workspace,
-  messages: List(message.Message),
-  limit: Int,
-) -> String {
-  let messages = list.drop(messages, int.max(list.length(messages) - limit, 0))
-  case list.filter_map(messages, fn(m) { line(workspace, m) }) {
-    [] -> "(no messages)"
-    lines -> string.join(lines, "\n")
+/// How a read tool is told which part of a conversation to read, and how.
+const reading_arguments = [
+  #("limit", "integer", "How many recent messages; default 30, at most 200."),
+  #(
+    "before",
+    "string",
+    "Read the messages older than this ts, to page back from what you were shown.",
+  ),
+  #(
+    "to_file",
+    "boolean",
+    "Get the whole conversation (its newest 5000 messages) as a file, one JSON object per line, in place of reading it here. Use it to count, filter, search or rank with jq; never count or search by reading pages.",
+  ),
+]
+
+/// The pages of 200 a file holds at most.
+const file_pages = 25
+
+/// Read `place` as `arguments` ask: a page for the agent to read, or all of
+/// it kept as a file for the agent to fetch.
+pub fn reading(
+  ctx: ToolCtx,
+  place: Conversation,
+  arguments: Dynamic,
+) -> Result(String, String) {
+  let bot_user = workspace.bot_user(ctx.workspace)
+  let read = workspace.read_joining(
+    ctx.workspace,
+    place,
+    string_arg(arguments, "before"),
+    _,
+  )
+  case decode.run(arguments, decode.at(["to_file"], decode.bool)) {
+    Ok(True) -> {
+      use read <- result.try(read(file_pages))
+      let id = "S" <> string.replace(sys.uuid(), "-", "")
+      let name = "slack-" <> place.channel <> ".jsonl"
+      files.store(ctx.context.files_root, ctx.key, id, name, <<
+        json_lines(read.messages):utf8,
+      >>)
+      |> result.replace(kept(read, id, name))
+    }
+    _ ->
+      read(1)
+      |> result.map(transcript(bot_user, place, _, limit_arg(arguments)))
   }
 }
 
-fn line(workspace: Workspace, message: message.Message) -> Result(String, Nil) {
+/// The last `limit` messages of `read`, a line each, for an agent to read,
+/// under a note when the conversation holds older ones.
+pub fn transcript(
+  bot_user: String,
+  place: Conversation,
+  read: workspace.Read,
+  limit: Int,
+) -> String {
+  let dropped = int.max(list.length(read.messages) - limit, 0)
+  let shown = list.drop(read.messages, dropped)
+  let size = case place.thread, read.messages {
+    Some(_), [message.Message(reply_count: Some(replies), ..), ..] ->
+      "this thread has " <> int.to_string(replies) <> " replies; "
+    _, _ -> ""
+  }
+  let note = case read.older || dropped > 0, shown {
+    True, [message.Message(ts: Some(oldest), ..), ..] -> [
+      "("
+      <> size
+      <> "there are older messages than these: pass before: \""
+      <> oldest
+      <> "\" for the ones before, or to_file: true for all of them as a file to count, filter or search with jq)",
+    ]
+    _, _ -> []
+  }
+  case list.filter_map(shown, line(bot_user, _)) {
+    [] -> "(no messages)"
+    lines -> string.join(list.append(note, lines), "\n")
+  }
+}
+
+/// `messages` as JSON lines, for an agent to work on with jq.
+pub fn json_lines(messages: List(message.Message)) -> String {
+  list.map(messages, fn(message) {
+    json.object([
+      #("ts", json.nullable(message.ts, json.string)),
+      #("user", json.nullable(message.user, json.string)),
+      #("bot", json.bool(option.is_some(message.bot_id))),
+      #(
+        "text",
+        json.string(text.prompt_text(option.unwrap(message.text, ""), "")),
+      ),
+      #("reply_count", json.int(option.unwrap(message.reply_count, 0))),
+      #(
+        "files",
+        attachments.from_slack(message.files, message.attachments)
+          |> json.array(fn(file) { json.string(file.name) }),
+      ),
+    ])
+    |> json.to_string
+  })
+  |> string.join("\n")
+}
+
+/// What an agent is told of the file `id` that keeps `read`.
+fn kept(read: workspace.Read, id: String, name: String) -> String {
+  "kept "
+  <> int.to_string(list.length(read.messages))
+  <> " messages, oldest first, as a file: `crushling-fetch "
+  <> id
+  <> "` puts it at .slack/"
+  <> name
+  <> ", one JSON object per line with ts, user, bot, text, reply_count and files"
+  <> case read.older, read.messages {
+    True, [message.Message(ts: Some(oldest), ..), ..] ->
+      ". Older messages than these exist: pass before: \""
+      <> oldest
+      <> "\" for them"
+    _, _ -> ""
+  }
+}
+
+fn line(bot_user: String, message: message.Message) -> Result(String, Nil) {
   use ts <- result.try(option.to_result(message.ts, Nil))
-  let bot_user = workspace.bot_user(workspace)
   let who = case message.user, message.bot_id {
     Some(user), _ if user == bot_user -> "you"
-    Some(user), _ -> "<@" <> user <> ">"
+    Some(user), Some(_) -> "<@" <> user <> "> (bot)"
+    Some(user), None -> "<@" <> user <> ">"
     None, Some(_) -> option.unwrap(message.username, "a bot")
     None, None -> "someone"
   }

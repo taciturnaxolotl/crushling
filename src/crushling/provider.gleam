@@ -47,6 +47,9 @@ pub fn config(models: Models, bridge_url: String) -> String {
       "options",
       json.object([#("disabled_tools", json.array(["question"], json.string))]),
     ),
+    // Where memory is on, the agent asks it; nothing of other threads is
+    // put before a new message. This alone doesn't turn memory on.
+    #("honcho", json.object([#("recall_mode", json.string("tools"))])),
     ..case bridge_url {
       "" -> []
       url -> [

@@ -15,11 +15,13 @@ import crushling/mime
 import crushling/slack/text.{type CatchUp}
 import crushling/sys
 import crushling/text as clip
+import gleam/dict
 import gleam/erlang/process.{type Subject}
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
+import gleam/string
 import slackline
 import slackline/api/agents
 import slackline/api/agents/conversations_archive
@@ -388,29 +390,44 @@ pub fn set_commands(workspace: Workspace, channel: String) -> Nil {
 
 // Reading ----------------------------------------------------------------------
 
-/// Read a conversation, oldest first: a thread's replies, or with no
-/// thread a channel's top level. `after_ts` and `before_ts` ("" for no
-/// bound) narrow a channel's history; a thread's replies come whole. At
-/// most 200 messages.
+/// Slack's page size for a conversation's messages.
+const page_size = 200
+
+/// Part of a conversation, oldest first, and whether Slack holds older
+/// messages than these.
+pub type Read {
+  Read(messages: List(message.Message), older: Bool)
+}
+
+/// Read a conversation, oldest first: a thread (its first message, then
+/// replies), or with no thread a channel's top level, between `after_ts` and
+/// `before_ts` ("" for no bound). At most the newest 200 messages.
 pub fn read(
   workspace: Workspace,
   place: Conversation,
   after_ts: String,
   before_ts: String,
 ) -> Result(List(message.Message), String) {
-  fetch(workspace, place, after_ts, before_ts) |> result.map_error(describe)
+  fetch(workspace, place, after_ts, before_ts, 1)
+  |> result.map(fn(read) { read.messages })
+  |> result.map_error(describe)
 }
 
-/// `read` all of a conversation an agent asked for. Slack lets a bot read
-/// only where it is a member, so a public channel it isn't in is joined first.
+/// Read what an agent asked for: the newest messages before `before_ts`
+/// ("" for the end), going back up to `pages` pages of 200. Slack lets a bot
+/// read only where it is a member, so a public channel it isn't in is
+/// joined first.
 pub fn read_joining(
   workspace: Workspace,
   place: Conversation,
-) -> Result(List(message.Message), String) {
-  case fetch(workspace, place, "", "") {
+  before_ts: String,
+  pages: Int,
+) -> Result(Read, String) {
+  case fetch(workspace, place, "", before_ts, pages) {
     Error(slackline.ApiError(error: "not_in_channel", ..)) -> {
       use _ <- result.try(join(workspace, place.channel))
-      read(workspace, place, "", "")
+      fetch(workspace, place, "", before_ts, pages)
+      |> result.map_error(describe)
     }
     fetched -> result.map_error(fetched, describe)
   }
@@ -434,30 +451,72 @@ fn fetch(
   place: Conversation,
   after_ts: String,
   before_ts: String,
-) -> Result(List(message.Message), slackline.Error) {
+  pages: Int,
+) -> Result(Read, slackline.Error) {
   let channel = place.channel
   case place.thread {
-    None -> {
-      let call = conversations.history(channel:) |> history.limit(200)
-      let call = case before_ts {
-        "" -> call
-        ts -> history.latest(call, ts)
-      }
-      case after_ts {
-        "" -> call
-        ts -> history.oldest(call, ts)
-      }
-      |> httpc.send(workspace.client)
-      // History is newest first.
-      |> result.map(fn(response) {
-        option.unwrap(response.messages, []) |> list.reverse
+    None ->
+      conversations.history(channel:)
+      |> history.limit(page_size)
+      |> bound(before_ts, history.latest)
+      |> bound(after_ts, history.oldest)
+      |> paged(workspace, _, pages, [], fn(response) {
+        #(response.messages, response.has_more, response.response_metadata)
       })
-    }
     Some(ts) ->
       conversations.replies(channel:, ts:)
-      |> replies.limit(200)
-      |> httpc.send(workspace.client)
-      |> result.map(fn(response) { option.unwrap(response.messages, []) })
+      |> replies.limit(page_size)
+      |> bound(before_ts, replies.latest)
+      |> bound(after_ts, replies.oldest)
+      |> paged(workspace, _, pages, [], fn(response) {
+        #(response.messages, response.has_more, response.response_metadata)
+      })
+  }
+}
+
+/// `call` narrowed by `set` to `ts`, or as it is when `ts` is "".
+fn bound(call: call, ts: String, set: fn(call, String) -> call) -> call {
+  case ts {
+    "" -> call
+    ts -> set(call, ts)
+  }
+}
+
+/// Send `call` and up to `pages - 1` calls for the pages after it. Slack
+/// gives the newest page first, a channel's newest message first and a
+/// thread's first message on every page, so the messages are put in order
+/// by ts, each once.
+fn paged(
+  workspace: Workspace,
+  call: slackline.Call(method, response),
+  pages: Int,
+  found: List(message.Message),
+  parts: fn(response) ->
+    #(
+      Option(List(message.Message)),
+      Option(Bool),
+      Option(slackline.ResponseMetadata),
+    ),
+) -> Result(Read, slackline.Error) {
+  use response <- result.try(
+    httpc.retrying(attempts: 3, run: fn() { httpc.send(call, workspace.client) }),
+  )
+  let #(messages, more, metadata) = parts(response)
+  let found = list.append(option.unwrap(messages, []), found)
+  case slackline.next_page(call, metadata) {
+    Some(next) if pages > 1 -> paged(workspace, next, pages - 1, found, parts)
+    next -> {
+      let messages =
+        list.filter_map(found, fn(message) {
+          option.to_result(message.ts, Nil)
+          |> result.map(fn(ts) { #(ts, message) })
+        })
+        |> dict.from_list
+        |> dict.to_list
+        |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
+        |> list.map(fn(pair) { pair.1 })
+      Ok(Read(messages:, older: option.is_some(next) || more == Some(True)))
+    }
   }
 }
 

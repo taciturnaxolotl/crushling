@@ -671,10 +671,12 @@ pub fn tools_context(
   teams: Teams,
   store: Store,
   features: tools.Features,
+  files_root: String,
 ) -> tools.Context {
   let instance_of = instance_of(teams, store, _)
   tools.Context(
     features:,
+    files_root:,
     workspace: fn(key) {
       use found <- result.map(instance_of(key))
       found.workspace

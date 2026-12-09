@@ -518,6 +518,10 @@ pub fn crush_config_names_hyper_without_a_key_test() {
   let assert True = string.contains(config, url <> "/mcp/$CRUSHLING_THREAD")
   let assert False = string.contains(config, "api_key")
   let assert False = string.contains(config, "base_url")
+  // Memory is asked, never put before a message, and this turns none on.
+  let assert True =
+    string.contains(config, "\"honcho\":{\"recall_mode\":\"tools\"}")
+  let assert False = string.contains(config, "enabled")
   let assert False =
     string.contains(provider.config(provider.Models("a", "b"), ""), "\"mcp\"")
 }

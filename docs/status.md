@@ -91,6 +91,12 @@ is in, and any public channel, which the bot joins when an agent first reads
 it (`channels:join`); posting and sharing only reach the conversation the
 agent is in.
 
+A read shows the newest messages, at most 200, and says when older ones
+exist; `before` pages back. With `to_file` the bridge reads up to 5000
+messages and keeps them with the thread's files as JSON lines (`ts`, `user`,
+`bot`, `text`, `reply_count`, `files`), for the agent to fetch with
+`crushling-fetch` and count or filter with jq.
+
 The tools are served on the sandbox server (below), one endpoint per thread
 at `/mcp/<thread>`, with a bearer token derived from a secret in
 `$CRUSHLING_ROOT/mcp-secret`.
@@ -136,7 +142,10 @@ sandbox server.
 Honcho memory (`HONCHO_*`) is the operator's own, so only the self-host
 workspace's sandboxes get those settings; other workspaces get no memory
 until they have settings of their own (later, from `team_settings`). The
-`local` launcher passes no Honcho settings to any agent.
+`local` launcher passes no Honcho settings to any agent. Agents reach
+memory only through its tools (`recall_mode: tools`): every thread shares one
+Honcho session and one peer, so recalling it into each prompt let one
+thread's talk colour how the next thread's message was read.
 
 ### The store
 
