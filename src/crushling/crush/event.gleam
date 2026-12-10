@@ -45,9 +45,6 @@ pub type Message {
     tool_calls: List(ToolCall),
     tool_results: List(ToolResult),
     reports: List(SubReport),
-    /// The model that wrote it, as crush names it: "Prism (GLM 5.3)" when a
-    /// router picked the model. "" when crush doesn't say.
-    model: String,
   )
 }
 
@@ -131,14 +128,6 @@ fn message_decoder() -> Decoder(Message) {
   use session_id <- str("session_id")
   use role <- str("role")
   use parts <- decode.optional_field("parts", [], parts_decoder())
-  use model_id <- str("model")
-  use model_name <- str("model_name")
-  use routed_to <- str("prism_model_name")
-  let model = case model_name, routed_to {
-    "", _ -> model_id
-    name, "" -> name
-    name, routed_to -> name <> " (" <> routed_to <> ")"
-  }
   let text =
     list.filter_map(parts, fn(part) {
       case part {
@@ -176,7 +165,6 @@ fn message_decoder() -> Decoder(Message) {
     tool_calls:,
     tool_results:,
     reports:,
-    model:,
   ))
 }
 

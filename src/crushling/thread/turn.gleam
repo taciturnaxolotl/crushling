@@ -230,31 +230,6 @@ pub fn finished(turn: Turn, now: Int) -> Turn {
   }
 }
 
-/// The small line under a finished reply: the model that answered, and for
-/// an asked turn how long it took since the prompt arrived. "" for neither.
-pub fn footer(turn: Turn, now: Int) -> String {
-  let model = case turn.run.model {
-    "" -> []
-    model -> [model]
-  }
-  let took = case turn.origin {
-    Asked(trace:, ..) -> [duration(now - trace.received)]
-    ReportTurn -> []
-  }
-  string.join(list.append(model, took), " · ")
-}
-
-/// A span of milliseconds in its two largest units: "24s", "2m 5s", "1h 3m".
-fn duration(ms: Int) -> String {
-  let seconds = int.max(ms, 0) / 1000
-  let unit = fn(n, name) { int.to_string(n) <> name }
-  case seconds / 3600, seconds / 60 % 60, seconds % 60 {
-    0, 0, s -> unit(s, "s")
-    0, m, s -> unit(m, "m ") <> unit(s, "s")
-    h, m, _ -> unit(h, "h ") <> unit(m, "m")
-  }
-}
-
 /// An asked turn's timings for the log, as key=value pairs in ms since the
 /// prompt reached the thread.
 pub fn timings(turn: Turn) -> Option(String) {

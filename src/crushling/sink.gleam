@@ -88,9 +88,9 @@ pub type Reply {
     /// Show everything the reply says so far, its steps, and the title over the
     /// steps.
     show: fn(String, List(render.Task), String) -> Nil,
-    /// End the reply with a closing line and a small footer under it, each ""
-    /// for none. Returns the ts of each message it posted, oldest first.
-    finish: fn(String, String) -> List(String),
+    /// End the reply with a closing line, or "" for none. Returns the ts of
+    /// each message it posted, oldest first.
+    finish: fn(String) -> List(String),
   )
 }
 

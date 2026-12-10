@@ -458,7 +458,7 @@ fn start(
         Ok(Nil)
       },
       reply: fn(_) {
-        sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_, _) { [] })
+        sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_) { [] })
       },
       upload: fn(_, _) { Ok(Nil) },
       branch: fn(_, _, _) { Error("no") },

@@ -55,8 +55,6 @@ pub type Run {
     acting: Set(String),
     tools: List(Tool),
     outcome: Option(Outcome),
-    /// The model that wrote the latest message, or "".
-    model: String,
   )
 }
 
@@ -69,7 +67,6 @@ pub fn new(session_id: String, run_id: String) -> Run {
     acting: set.new(),
     tools: [],
     outcome: None,
-    model: "",
   )
 }
 
@@ -118,11 +115,7 @@ fn apply_message(run: Run, message: event.Message) -> Run {
         list.fold(message.tool_calls, run.tools, fn(tools, call) {
           upsert_tool(tools, call)
         })
-      let model = case message.model {
-        "" -> run.model
-        model -> model
-      }
-      Run(..run, order:, texts:, acting:, tools:, model:)
+      Run(..run, order:, texts:, acting:, tools:)
     }
     event.Tool -> {
       let tools =

@@ -10,7 +10,7 @@ import gleam/string
 fn assistant(id: String, text: String, calls: List(event.ToolCall)) {
   event.MessageEvent(
     "updated",
-    event.Message(id, "s1", event.Assistant, text, calls, [], [], ""),
+    event.Message(id, "s1", event.Assistant, text, calls, [], []),
   )
 }
 
@@ -25,7 +25,6 @@ fn tool_result(call_id: String, is_error: Bool) {
       [],
       [event.ToolResult(call_id, "bash", "out", is_error)],
       [],
-      "",
     ),
   )
 }
@@ -85,7 +84,7 @@ pub fn other_sessions_and_runs_ignored_test() {
   let foreign =
     event.MessageEvent(
       "updated",
-      event.Message("x", "s2", event.Assistant, "nope", [], [], [], ""),
+      event.Message("x", "s2", event.Assistant, "nope", [], [], []),
     )
   let other_run =
     event.RunCompleteEvent(event.RunComplete("s1", "r0", "", "", False))
@@ -210,7 +209,6 @@ pub fn done_title_test() {
           [],
           [event.ToolResult("c1", "bash", "out", False)],
           [],
-          "",
         ),
       ),
     ])

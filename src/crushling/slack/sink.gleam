@@ -5,7 +5,6 @@
 import crushling/conversation.{type Conversation, Conversation}
 import crushling/render
 import crushling/sink.{type Sink} as thread_sink
-import crushling/slack/blocks
 import crushling/slack/workspace.{type Workspace, Message}
 import crushling/sys
 import crushling/venue.{type Venue}
@@ -251,7 +250,7 @@ fn open_reply(
   case reply.open(builder) {
     Error(error) -> {
       sys.warn("crushling: couldn't open a reply: " <> string.inspect(error))
-      thread_sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_, _) { [] })
+      thread_sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_) { [] })
     }
     Ok(opened) ->
       thread_sink.Reply(
@@ -260,12 +259,8 @@ fn open_reply(
           list.each(tasks, fn(task) { reply.task(opened, stream_task(task)) })
           reply.title(opened, title)
         },
-        finish: fn(closing, footer) {
-          let blocks = case footer {
-            "" -> []
-            footer -> [blocks.context(footer)]
-          }
-          case reply.finish_with(opened, closing:, blocks:) {
+        finish: fn(closing) {
+          case reply.finish(opened, closing:) {
             Ok(finished) -> {
               case finished.problem {
                 Some(problem) ->
