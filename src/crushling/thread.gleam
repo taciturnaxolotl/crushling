@@ -127,7 +127,14 @@ pub type Message {
   /// A prompt for the agent. `attachments` are files the model should see
   /// directly, such as images. `from` is the user who asked, or "" if not
   /// known, because Slack streams each reply to one person.
-  Prompt(text: String, attachments: List(client.Attachment), from: String)
+  /// `request` is what the person asked, in their own words, to title the
+  /// session with; `text` is the whole prompt the agent gets.
+  Prompt(
+    text: String,
+    attachments: List(client.Attachment),
+    from: String,
+    request: String,
+  )
   Where(reply: Subject(Location))
   /// Who sent the prompt being worked on, or the last one: whose GitHub
   /// the agent uses. "" before anyone has.
@@ -192,6 +199,7 @@ type Queued {
     text: String,
     attachments: List(client.Attachment),
     from: String,
+    request: String,
     /// When it reached the thread, in monotonic ms.
     at_ms: Int,
   )
@@ -337,11 +345,11 @@ fn dispatch(state: State, message: Message) -> State {
       state
     }
     Internal(Scanned(found)) -> scanned(state, found)
-    Prompt(text, attachments, from) ->
+    Prompt(text, attachments, from, request) ->
       State(
         ..state,
         waiting: list.append(state.waiting, [
-          Queued(text, attachments, from, sys.monotonic_ms()),
+          Queued(text, attachments, from, request, sys.monotonic_ms()),
         ]),
       )
       // Shown as working now, so a send that fails is shown as done again.
@@ -638,9 +646,9 @@ fn send_prompt(state: State, connection: Connection, next: Queued) -> State {
   let prepared = sys.monotonic_ms()
   case conn.prompt(connection, run_id, next.text, next.attachments) {
     Ok(Nil) -> {
-      case state.titled {
-        True -> Nil
-        False -> sink.title(here(state), say.session_title(next.text))
+      case state.titled, say.session_title(next.request) {
+        True, _ | _, "" -> Nil
+        False, title -> sink.title(here(state), title)
       }
       process.send_after(state.self, watchdog_ms, Watchdog)
       let run = run.new(connection.session_id, run_id)

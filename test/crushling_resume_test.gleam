@@ -228,7 +228,7 @@ fn finished_showing(
 /// Connect, send a prompt, and return its run id.
 fn prompted(t: Subject(thread.Message)) -> String {
   let assert "" = expect("events")
-  process.send(t, thread.Prompt("go", [], ""))
+  process.send(t, thread.Prompt("go", [], "", "go"))
   expect("prompt")
 }
 
@@ -351,7 +351,7 @@ pub fn queued_prompt_waits_for_the_stream_to_attach_test() {
   suspend(pid)
   drop(server)
   process.sleep(200)
-  process.send(t, thread.Prompt("go", [], ""))
+  process.send(t, thread.Prompt("go", [], "", "go"))
   resume_actor(pid)
 
   // The 404 sets the workspace up again in the same attempt, and only then

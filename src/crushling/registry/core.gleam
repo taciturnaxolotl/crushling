@@ -254,7 +254,7 @@ pub fn apply_tailnet(
   }
   case outcome.note, dict.get(state.threads, key) {
     Some(#(text, from)), Ok(Entry(agent: Live(thread:, ..), ..) as entry) -> {
-      process.send(thread, thread.Prompt(text, [], from))
+      process.send(thread, thread.Prompt(text, [], from, ""))
       let entry =
         map_turn(entry, fn(turn) { Turn(..turn, in_flight: turn.in_flight + 1) })
       put(state, key, entry)

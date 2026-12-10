@@ -60,5 +60,5 @@ pub fn build(
     [context, earlier_files, from <> request, message.shared, files]
     |> list.filter(fn(part) { string.trim(part) != "" })
     |> string.join("\n\n")
-  thread.Prompt(prompt, list.append(earlier_seen, seen), message.user)
+  thread.Prompt(prompt, list.append(earlier_seen, seen), message.user, request)
 }

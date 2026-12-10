@@ -328,7 +328,7 @@ fn sink(calls: Subject(Call)) -> sink.Sink {
 }
 
 fn prompt(text: String) -> thread.Message {
-  thread.Prompt(text, [], "")
+  thread.Prompt(text, [], "", text)
 }
 
 /// A thread's notices, keeping only the runs that end.
@@ -1206,6 +1206,7 @@ fn prompts_carry_images(wiring: Wiring) -> Nil {
           content: png,
         ),
       ],
+      "",
       "",
     ),
   )
