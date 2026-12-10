@@ -9,7 +9,9 @@
 
 import crushling/run.{type Run}
 import crushling/text
+import gleam/dynamic/decode
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -161,9 +163,10 @@ fn task(
     |> clip
   // A described call reads as a sentence and needs nothing under it; a
   // generic title ("Reading a file") gets its argument as details.
-  let details = case tool.description {
-    "" -> arg
-    _ -> ""
+  let details = case tool.description, mcp_tool(tool.name) {
+    "", Ok(#("slack", _)) -> clip(slack_details(tool))
+    "", _ -> arg
+    _, _ -> ""
   }
   Task(
     id: tool.id,
@@ -223,16 +226,71 @@ pub fn title(name: String) -> String {
     "todos" -> "Updating the plan"
     "job_output" | "job_kill" -> "Checking a background job"
     _ ->
-      case string.starts_with(name, "lsp_"), string.starts_with(name, "mcp_") {
+      case string.starts_with(name, "lsp_"), mcp_tool(name) {
         True, _ -> "Asking the language server"
-        _, True -> humanize(string.drop_start(name, 4))
-        _, _ -> humanize(name)
+        _, Ok(#("slack", tool)) -> slack_title(tool)
+        _, Ok(#(server, tool)) -> humanize(server <> " " <> tool)
+        _, Error(Nil) -> humanize(name)
       }
   }
 }
 
+/// An MCP tool's server and name. crush names one `mcp__<server>__<tool>`;
+/// an older form had single underscores.
+fn mcp_tool(name: String) -> Result(#(String, String), Nil) {
+  case name {
+    "mcp__" <> rest -> string.split_once(rest, "__")
+    "mcp_" <> rest -> Ok(#("", rest))
+    _ -> Error(Nil)
+  }
+}
+
+/// What one of the bridge's own Slack tools is doing.
+fn slack_title(tool: String) -> String {
+  case tool {
+    "read_conversation" -> "Reading this conversation"
+    "read_channel" -> "Reading a channel"
+    "list_channels" -> "Listing channels"
+    "user_info" -> "Looking someone up"
+    "post_message" -> "Posting an update"
+    "open_code_channel" -> "Opening a code channel"
+    "request_tailnet" -> "Asking to join the tailnet"
+    tool -> humanize("slack " <> tool)
+  }
+}
+
+/// What a Slack read is reading, from its arguments, for under its row.
+fn slack_details(tool: run.Tool) -> String {
+  let arg = fn(name) {
+    json.parse(tool.input, decode.at([name], decode.string))
+    |> result.unwrap("")
+  }
+  let paged = case arg("before") {
+    "" -> []
+    ts -> ["before " <> ts]
+  }
+  let whole =
+    json.parse(tool.input, decode.at(["to_file"], decode.bool))
+    |> result.unwrap(False)
+  let as_file = case whole {
+    True -> ["as a file"]
+    False -> []
+  }
+  let place = case arg("channel"), arg("thread_ts") {
+    "", _ -> []
+    channel, "" -> [channel]
+    channel, thread -> [channel <> ", thread " <> thread]
+  }
+  string.join(list.flatten([place, paged, as_file]), " · ")
+}
+
 fn humanize(name: String) -> String {
-  case string.replace(name, "_", " ") |> string.trim {
+  let words =
+    string.replace(name, "_", " ")
+    |> string.split(" ")
+    |> list.filter(fn(word) { word != "" })
+    |> string.join(" ")
+  case words {
     "" -> "Using a tool"
     words -> string.capitalise(words)
   }

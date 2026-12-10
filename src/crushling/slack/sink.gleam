@@ -19,6 +19,7 @@ import gleam/result
 import gleam/string
 import slackline/api/agents
 import slackline/api/agents/conversations_create
+import slackline/api/agents/conversations_remove_view
 import slackline/api/agents/conversations_set_properties
 import slackline/api/agents/conversations_set_view
 import slackline/api/agents/sessions_rename
@@ -362,7 +363,9 @@ fn code_view(workspace: Workspace, channel: String) -> thread_sink.CodeView {
     code: fn(diff, base, head) {
       case string.trim(diff) {
         "" ->
+          // The Code tab is the diff view with no key, whose id is `code`.
           agents.conversations_remove_view(channel_id: channel)
+          |> conversations_remove_view.view_id("code")
           |> httpc.send(client)
           |> result.map_error(workspace.describe)
           |> workspace.best_effort("clearing the Code tab in " <> channel, _)

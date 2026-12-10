@@ -275,6 +275,10 @@ pub fn titles_test() {
   let assert "Reading a file" = render.title("view")
   let assert "Asking the language server" = render.title("lsp_definition")
   let assert "Linear save issue" = render.title("mcp_linear_save_issue")
+  // crush names MCP tools `mcp__<server>__<tool>`.
+  assert render.title("mcp__linear__save_issue") == "Linear save issue"
+  assert render.title("mcp__slack__read_channel") == "Reading a channel"
+  assert render.title("mcp__slack__post_message") == "Posting an update"
   let assert "Some new tool" = render.title("some_new_tool")
 }
 
@@ -458,4 +462,22 @@ pub fn a_fetched_page_is_a_step_s_source_test() {
   // Only a web address is a source.
   let assert [render.Task(sources: [], ..)] = fetch("{\"url\":\"file:///etc\"}")
   let assert [render.Task(sources: [], ..)] = fetch("{\"command\":\"ls\"}")
+}
+
+pub fn a_slack_read_says_what_it_read_test() {
+  let read = fn(input) {
+    let assert [render.Task(details:, ..)] =
+      feed([
+        assistant("m1", "", [
+          event.ToolCall("c1", "mcp__slack__read_channel", input),
+        ]),
+      ])
+      |> render.tasks("/w")
+    details
+  }
+  assert read("{\"channel\":\"C1\",\"thread_ts\":\"1.0\",\"limit\":200}")
+    == "C1, thread 1.0"
+  assert read("{\"channel\":\"C1\",\"before\":\"5.0\",\"to_file\":true}")
+    == "C1 · before 5.0 · as a file"
+  assert read("{}") == ""
 }
