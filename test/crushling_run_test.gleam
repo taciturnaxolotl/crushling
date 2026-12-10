@@ -10,7 +10,7 @@ import gleam/string
 fn assistant(id: String, text: String, calls: List(event.ToolCall)) {
   event.MessageEvent(
     "updated",
-    event.Message(id, "s1", event.Assistant, text, calls, [], []),
+    event.Message(id, "s1", event.Assistant, text, calls, [], [], ""),
   )
 }
 
@@ -25,6 +25,7 @@ fn tool_result(call_id: String, is_error: Bool) {
       [],
       [event.ToolResult(call_id, "bash", "out", is_error)],
       [],
+      "",
     ),
   )
 }
@@ -84,7 +85,7 @@ pub fn other_sessions_and_runs_ignored_test() {
   let foreign =
     event.MessageEvent(
       "updated",
-      event.Message("x", "s2", event.Assistant, "nope", [], [], []),
+      event.Message("x", "s2", event.Assistant, "nope", [], [], [], ""),
     )
   let other_run =
     event.RunCompleteEvent(event.RunComplete("s1", "r0", "", "", False))
@@ -150,6 +151,7 @@ pub fn plan_render_test() {
     render.Complete,
     "step 1",
     "",
+    [],
   ) = one
   let assert render.Task(status: render.InProgress, output: "", ..) = two
   // File tools don't echo their boilerplate result, and paths are relative.
@@ -159,6 +161,7 @@ pub fn plan_render_test() {
     render.Complete,
     "src/a.go",
     "",
+    [],
   ) = three
   let assert None = render.plan(feed([assistant("m", "hi", [])]), "/w")
 
@@ -207,6 +210,7 @@ pub fn done_title_test() {
           [],
           [event.ToolResult("c1", "bash", "out", False)],
           [],
+          "",
         ),
       ),
     ])
@@ -247,7 +251,8 @@ pub fn plan_folds_many_steps_test() {
   let assert Some(render.Plan(_, tasks)) =
     render.plan(feed([assistant("m", "", calls)]), "/w")
   let assert 40 = list.length(tasks)
-  let assert [render.Task("earlier", _, _, _, "11 earlier steps"), ..] = tasks
+  let assert [render.Task("earlier", _, _, _, "11 earlier steps", []), ..] =
+    tasks
 }
 
 pub fn descriptions_test() {
@@ -439,4 +444,18 @@ pub fn a_lost_run_says_the_connection_dropped_test() {
   // An error that merely reads like it isn't one.
   let assert "The run failed with an unrecognized error" =
     render.explain("lost the connection mid-run").cause
+}
+
+pub fn a_fetched_page_is_a_step_s_source_test() {
+  let fetch = fn(input) {
+    feed([assistant("m1", "", [event.ToolCall("c1", "fetch", input)])])
+    |> render.tasks("/w")
+  }
+  let assert [render.Task(sources:, ..)] =
+    fetch("{\"url\":\"https://docs.slack.dev/ai/agents\",\"format\":\"text\"}")
+  assert sources
+    == [render.Source("docs.slack.dev", "https://docs.slack.dev/ai/agents")]
+  // Only a web address is a source.
+  let assert [render.Task(sources: [], ..)] = fetch("{\"url\":\"file:///etc\"}")
+  let assert [render.Task(sources: [], ..)] = fetch("{\"command\":\"ls\"}")
 }

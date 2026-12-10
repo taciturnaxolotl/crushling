@@ -5,6 +5,7 @@
 import crushling/conversation.{type Conversation, Conversation}
 import crushling/render
 import crushling/sink.{type Sink} as thread_sink
+import crushling/slack/blocks
 import crushling/slack/workspace.{type Workspace, Message}
 import crushling/sys
 import crushling/venue.{type Venue}
@@ -85,7 +86,15 @@ fn plan_blocks(plan: render.Plan) -> List(block.Block) {
         status: task_status(task.status),
         details: rich(task.details),
         output: rich(task.output),
-        sources: None,
+        sources: case task.sources {
+          [] -> None
+          sources ->
+            Some(
+              list.map(sources, fn(source) {
+                block.UrlSource(url: source.url, text: source.text)
+              }),
+            )
+        },
         icon: None,
         hide_title: None,
       )
@@ -104,6 +113,9 @@ fn stream_task(task: render.Task) -> stream.Task {
     },
     details: task.details,
     output: task.output,
+    sources: list.map(task.sources, fn(source) {
+      block.UrlSource(url: source.url, text: source.text)
+    }),
   )
 }
 
@@ -238,7 +250,7 @@ fn open_reply(
   case reply.open(builder) {
     Error(error) -> {
       sys.warn("crushling: couldn't open a reply: " <> string.inspect(error))
-      thread_sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_) { [] })
+      thread_sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_, _) { [] })
     }
     Ok(opened) ->
       thread_sink.Reply(
@@ -247,8 +259,12 @@ fn open_reply(
           list.each(tasks, fn(task) { reply.task(opened, stream_task(task)) })
           reply.title(opened, title)
         },
-        finish: fn(closing) {
-          case reply.finish(opened, closing:) {
+        finish: fn(closing, footer) {
+          let blocks = case footer {
+            "" -> []
+            footer -> [blocks.context(footer)]
+          }
+          case reply.finish_with(opened, closing:, blocks:) {
             Ok(finished) -> {
               case finished.problem {
                 Some(problem) ->
@@ -337,6 +353,7 @@ fn code_view(workspace: Workspace, channel: String) -> thread_sink.CodeView {
       |> conversations_set_properties.code_channel(agents.CodeChannelProperties(
         context_bar_items: Some(items),
         summary_message: None,
+        pr_status: None,
       ))
       |> httpc.send(client)
       |> result.map_error(workspace.describe)
@@ -364,7 +381,7 @@ fn set_code_view(
 ) -> Nil {
   let call =
     agents.conversations_set_view(channel_id: channel)
-    |> conversations_set_view.type_("diff")
+    |> conversations_set_view.type_(agents.DiffView)
     |> conversations_set_view.content(diff)
   let call = case base {
     "" -> call

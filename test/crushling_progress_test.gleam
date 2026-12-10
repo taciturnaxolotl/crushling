@@ -39,7 +39,7 @@ fn fake_sink(seen: Subject(Seen), branch: Bool) -> sink.Sink {
         show: fn(text, tasks, title) {
           process.send(seen, Shown(text, tasks, title))
         },
-        finish: fn(note) {
+        finish: fn(note, _footer) {
           process.send(seen, Finished(note))
           ["r"]
         },
@@ -78,7 +78,7 @@ fn drain(seen: Subject(Seen), acc: List(Seen)) -> List(Seen) {
 fn says(id: String, text: String, calls: List(event.ToolCall)) -> event.Event {
   event.MessageEvent(
     "updated",
-    event.Message(id, "s1", event.Assistant, text, calls, [], []),
+    event.Message(id, "s1", event.Assistant, text, calls, [], [], ""),
   )
 }
 
@@ -93,6 +93,7 @@ fn result(call: String) -> event.Event {
       [],
       [event.ToolResult(call, "bash", "ok", False)],
       [],
+      "",
     ),
   )
 }
@@ -253,6 +254,7 @@ pub fn only_dispatched_sessions_are_awaited_test() {
             ),
           ],
           [],
+          "",
         ),
       ),
     )
@@ -264,7 +266,7 @@ pub fn only_dispatched_sessions_are_awaited_test() {
   let assert [render.Task(title: "Ada: x", ..)] =
     subagents.rows(
       named,
-      [render.Task("d9", "Running a sub-agent", render.InProgress, "", "")],
+      [render.Task("d9", "Running a sub-agent", render.InProgress, "", "", [])],
       render.Live,
     )
 }
@@ -273,7 +275,8 @@ pub fn only_dispatched_sessions_are_awaited_test() {
 pub fn a_final_reply_says_a_subagent_reports_back_test() {
   let seen = process.new_subject()
   let subs = dispatched(subagents.new(), parent(seen, False))
-  let task = render.Task("d1", "Running a sub-agent", render.InProgress, "", "")
+  let task =
+    render.Task("d1", "Running a sub-agent", render.InProgress, "", "", [])
   let assert [render.Task(status: render.InProgress, details: "", ..)] =
     subagents.rows(subs, [task], render.Live)
   let assert [
@@ -292,7 +295,7 @@ pub fn a_failed_subagent_reports_its_error_test() {
   let child = fn(id, text, calls) {
     event.MessageEvent(
       "updated",
-      event.Message(id, "m1$$d1", event.Assistant, text, calls, [], []),
+      event.Message(id, "m1$$d1", event.Assistant, text, calls, [], [], ""),
     )
   }
   let _ =
@@ -322,4 +325,27 @@ pub fn a_failed_subagent_reports_its_error_test() {
   let assert True = string.contains(text, "stopped")
   let assert True = string.contains(shown, "Found half of it.")
   let assert True = string.contains(shown, "rate limited")
+}
+
+/// Only the end of a turn gets a footer; a reply cut short mid-run has none.
+pub fn only_the_end_of_a_turn_has_a_footer_test() {
+  let footers = process.new_subject()
+  let base = fake_sink(process.new_subject(), False)
+  let recording =
+    sink.Sink(..base, reply: fn(_) {
+      sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_, footer) {
+        process.send(footers, footer)
+        ["r"]
+      })
+    })
+  let place = progress.Place(recording, "/w", subagents.new(), "U1")
+  let t =
+    progress.show(place, feed(asked(), [says("m1", "On it.", [bash("c1")])]))
+  let t = progress.cut(place, t, "")
+  let assert Ok("") = process.receive(footers, 0)
+  let t = feed(t, [result("c1"), says("m2", "Done.", [bash("c2")])])
+  let _ = progress.end(place, progress.show(place, t))
+  let assert Ok(footer) = process.receive(footers, 0)
+  // No model was named, so the footer is the time since the prompt.
+  assert string.ends_with(footer, "s") && footer != ""
 }

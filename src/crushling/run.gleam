@@ -55,6 +55,8 @@ pub type Run {
     acting: Set(String),
     tools: List(Tool),
     outcome: Option(Outcome),
+    /// The model that wrote the latest message, or "".
+    model: String,
   )
 }
 
@@ -67,6 +69,7 @@ pub fn new(session_id: String, run_id: String) -> Run {
     acting: set.new(),
     tools: [],
     outcome: None,
+    model: "",
   )
 }
 
@@ -115,7 +118,11 @@ fn apply_message(run: Run, message: event.Message) -> Run {
         list.fold(message.tool_calls, run.tools, fn(tools, call) {
           upsert_tool(tools, call)
         })
-      Run(..run, order:, texts:, acting:, tools:)
+      let model = case message.model {
+        "" -> run.model
+        model -> model
+      }
+      Run(..run, order:, texts:, acting:, tools:, model:)
     }
     event.Tool -> {
       let tools =
@@ -176,6 +183,12 @@ const salient_fields = [
 /// The one input field that says what a tool call is doing, cut to a line.
 pub fn summarize_input(input: String) -> String {
   pick(input, salient_fields)
+}
+
+/// The web address a call names in its `url` argument, or "".
+pub fn url_input(input: String) -> String {
+  json.parse(input, decode.at(["url"], decode.string))
+  |> result.unwrap("")
 }
 
 /// The agent's own description of the call, if the tool takes one.

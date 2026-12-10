@@ -73,7 +73,7 @@ fn draw_now(
 pub fn close(place: Place, current: Turn, note: String) -> Nil {
   case turn.reply(current) {
     Some(_) -> {
-      let _ = finish(place, current, note)
+      let _ = finish(place, current, note, "")
       Nil
     }
     None -> Nil
@@ -84,21 +84,23 @@ pub fn close(place: Place, current: Turn, note: String) -> Nil {
 /// is pending (opening a reply if need be), end it with `note`, and carry on
 /// in a new reply after it. With no reply, `note` is posted on its own.
 pub fn cut(place: Place, current: Turn, note: String) -> Turn {
-  let _ = finish(place, current, note)
+  let _ = finish(place, current, note, "")
   turn.cut(current)
 }
 
 /// End the turn's reply with its closing line, posted on its own when there
-/// was no reply. Returns the last message's ts, or "".
+/// was no reply, and its footer. Returns the last message's ts, or "".
 pub fn end(place: Place, current: Turn) -> String {
-  finish(place, current, turn.closing(current))
+  let footer = turn.footer(current, sys.monotonic_ms())
+  finish(place, current, turn.closing(current), footer)
 }
 
-/// Draw the reply one last time and end it with `note`; with no reply, post
-/// `note` on its own. Returns the last message's ts, or "".
-fn finish(place: Place, current: Turn, note: String) -> String {
+/// Draw the reply one last time and end it with `note` and `footer`; with no
+/// reply, post `note` on its own. Returns the last message's ts, or "".
+fn finish(place: Place, current: Turn, note: String, footer: String) -> String {
   case turn.reply(draw(place, current, render.Final)), note {
-    Some(reply), _ -> reply.finish(note) |> list.last |> result.unwrap("")
+    Some(reply), _ ->
+      reply.finish(note, footer) |> list.last |> result.unwrap("")
     None, "" -> ""
     None, note -> place.sink.post(note) |> result.unwrap("")
   }

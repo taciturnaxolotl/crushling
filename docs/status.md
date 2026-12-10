@@ -69,7 +69,10 @@ attaches its diff.
 
 A run is one message: what the agent says streams into it as it is written,
 its steps sit in a plan block in the same message, and the block settles to
-"Done · N steps" while the closing line names the files it changed. The
+"Done · N steps" while the closing line names the files it changed. A step
+that fetched a web page links it underneath, and the reply ends with a small
+line naming the model that answered and how long the turn took, such as
+"Prism (GLM 5.3) · 24s". The
 streaming is slackline's `stream` module: the thread hands it the whole
 reply so far each flush, and it sends only what is new, carries a long run
 on in a new message before Slack's ten-minute and size limits, posts any

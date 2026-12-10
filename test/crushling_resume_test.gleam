@@ -148,7 +148,7 @@ fn start(name: String) -> #(Server, Subject(thread.Message), Subject(Seen)) {
       reply: fn(_) {
         sink.Reply(
           show: fn(text, _, _) { process.send(seen, Shown(text)) },
-          finish: fn(closing) {
+          finish: fn(closing, _footer) {
             let _ = post(closing)
             []
           },

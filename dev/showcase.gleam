@@ -136,13 +136,21 @@ fn samples(channel: String) -> List(Sample) {
   let current = catalog.Current(sonnet, meta.Effort("high"))
   let plan =
     render.Plan(title: "Fixing the checkout test", tasks: [
-      render.Task("1", "Searching the code", render.Complete, "rg checkout", ""),
+      render.Task(
+        "1",
+        "Searching the code",
+        render.Complete,
+        "rg checkout",
+        "",
+        [],
+      ),
       render.Task(
         "2",
         "Running a command",
         render.Complete,
         "go test ./...",
         "FAIL checkout_test.go:42",
+        [],
       ),
       render.Task(
         "3",
@@ -150,6 +158,7 @@ fn samples(channel: String) -> List(Sample) {
         render.InProgress,
         "checkout_test.go",
         "",
+        [],
       ),
     ])
   let spent = usage.Usage(1200, 340, 0.42, 12)

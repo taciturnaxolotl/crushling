@@ -14,6 +14,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/uri
 
 /// Slack's markdown block accepts up to 12,000 characters; stay well under.
 pub const message_limit = 11_000
@@ -31,6 +32,11 @@ pub type TaskStatus {
   Failed
 }
 
+/// A page a step read, linked under it.
+pub type Source {
+  Source(text: String, url: String)
+}
+
 pub type Task {
   Task(
     id: String,
@@ -38,6 +44,7 @@ pub type Task {
     status: TaskStatus,
     details: String,
     output: String,
+    sources: List(Source),
   )
 }
 
@@ -119,6 +126,7 @@ fn fold(tasks: List(Task)) -> List(Task) {
           status: Complete,
           details: "",
           output: int.to_string(hidden) <> " earlier steps",
+          sources: [],
         )
       [earlier, ..list.drop(tasks, hidden)]
     }
@@ -163,7 +171,20 @@ fn task(
     status:,
     details:,
     output: output(tool, status),
+    sources: sources(tool),
   )
+}
+
+/// The page a call fetched, named by its host.
+fn sources(tool: run.Tool) -> List(Source) {
+  let url = run.url_input(tool.input)
+  case uri.parse(url) {
+    Ok(uri.Uri(scheme: Some("http"), host: Some(host), ..))
+    | Ok(uri.Uri(scheme: Some("https"), host: Some(host), ..)) -> [
+      Source(text: host, url:),
+    ]
+    _ -> []
+  }
 }
 
 /// A tool call's row title: what the agent said it is for, else what the

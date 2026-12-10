@@ -13,8 +13,29 @@ pub fn assistant_message_test() {
       tool_calls: [event.ToolCall("c1", "bash", "{\"command\":\"ls\"}")],
       tool_results: [],
       reports: [],
+      model: "",
     ),
   )) = event.parse(frame)
+}
+
+pub fn a_message_names_the_model_that_wrote_it_test() {
+  let frame = fn(fields) {
+    "{\"type\":\"message\",\"payload\":{\"type\":\"updated\",\"payload\":{\"id\":\"m1\",\"role\":\"assistant\",\"session_id\":\"s1\",\"parts\":[]"
+    <> fields
+    <> "}}}"
+  }
+  let model = fn(fields) {
+    let assert Ok(event.MessageEvent(message:, ..)) = event.parse(frame(fields))
+    message.model
+  }
+  // The values crush stores for a routed model, as read on the homelab.
+  assert model(
+      ",\"model\":\"prism\",\"model_name\":\"Prism\",\"provider\":\"hyper\",\"prism_model_id\":\"glm-5.3\",\"prism_model_name\":\"GLM 5.3\"",
+    )
+    == "Prism (GLM 5.3)"
+  assert model(",\"model\":\"gpt\",\"model_name\":\"GPT\"") == "GPT"
+  assert model(",\"model\":\"gpt\"") == "gpt"
+  assert model("") == ""
 }
 
 pub fn tool_result_message_test() {

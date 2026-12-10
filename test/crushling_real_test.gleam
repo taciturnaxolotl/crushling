@@ -1228,7 +1228,7 @@ fn fake_reply(
         tasks -> progress(render.plan_markdown(render.Plan(title:, tasks:)))
       }
     },
-    finish: fn(closing) {
+    finish: fn(closing, _footer) {
       let text = drain(latest, "")
       case
         [text, closing]

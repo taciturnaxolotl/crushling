@@ -8,7 +8,7 @@ import gleam/string
 fn says(text: String) -> event.Event {
   event.MessageEvent(
     "updated",
-    event.Message("m1", "s1", event.Assistant, text, [], [], []),
+    event.Message("m1", "s1", event.Assistant, text, [], [], [], ""),
   )
 }
 
@@ -23,6 +23,7 @@ fn calls_tool() -> event.Event {
       [event.ToolCall("c1", "bash", "{\"command\":\"make\"}")],
       [],
       [],
+      "",
     ),
   )
 }
@@ -83,7 +84,7 @@ pub fn moved_leaves_out_what_was_said_test() {
   let t = turn.observe(asked(0), says("first part"), 1)
   let t = turn.observe(t, completes("", False), 2)
   let assert "first part" = turn.said(t)
-  let reply = sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_) { [] })
+  let reply = sink.Reply(show: fn(_, _, _) { Nil }, finish: fn(_, _) { [] })
   let t = turn.streaming(t, reply)
   let assert Some(_) = turn.reply(t)
   let t = turn.cut(t)
@@ -106,7 +107,7 @@ pub fn a_progress_update_splits_the_reply_test() {
   let said = fn(id, text) {
     event.MessageEvent(
       "updated",
-      event.Message(id, "s1", event.Assistant, text, [], [], []),
+      event.Message(id, "s1", event.Assistant, text, [], [], [], ""),
     )
   }
   let t =
@@ -124,4 +125,24 @@ pub fn a_progress_update_splits_the_reply_test() {
     |> turn.observe(said("m2", "Here's the answer."), 3)
     |> turn.observe(completes("", False), 4)
   let assert "Here's the answer." = turn.said(t)
+}
+
+pub fn footer_names_the_model_and_the_time_taken_test() {
+  let wrote = fn(model) {
+    event.MessageEvent(
+      "updated",
+      event.Message("m1", "s1", event.Assistant, "hi", [], [], [], model),
+    )
+  }
+  // Asked at 0: the prompt arrived twenty milliseconds before.
+  let t = turn.observe(asked(0), wrote("Prism (GLM 5.3)"), 1)
+  assert turn.footer(t, 24_000) == "Prism (GLM 5.3) · 24s"
+  assert turn.footer(t, 125_000) == "Prism (GLM 5.3) · 2m 5s"
+  assert turn.footer(t, 3_780_000) == "Prism (GLM 5.3) · 1h 3m"
+  // A later message that names no model keeps the last one named.
+  let t = turn.observe(t, wrote(""), 2)
+  assert turn.footer(t, 24_000) == "Prism (GLM 5.3) · 24s"
+  // With no model named, the time alone; a report turn has neither.
+  assert turn.footer(asked(0), 24_000) == "24s"
+  assert turn.footer(turn.report(run.new("s1", ""), 0), 24_000) == ""
 }
