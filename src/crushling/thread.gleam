@@ -45,6 +45,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
+import slackline/block
 
 pub type Finished {
   Finished(
@@ -151,6 +152,12 @@ pub type Message {
   /// Post a message in the thread's current conversation, and reply with its
   /// ts. The agent's Slack tools use this.
   Say(text: String, reply: Subject(Result(String, String)))
+  /// `Say`, as blocks with `text` for notifications: a chart or a table.
+  Show(
+    text: String,
+    blocks: List(block.Block),
+    reply: Subject(Result(String, String)),
+  )
   /// Move the work to a code channel. The agent's Slack tools use this.
   OpenCodeChannel(
     name: String,
@@ -377,6 +384,11 @@ fn dispatch(state: State, message: Message) -> State {
     Say(text, reply) -> {
       let current = option.map(state.turn, progress.cut(place(state), _, ""))
       process.send(reply, here(state).post(text))
+      State(..state, turn: current)
+    }
+    Show(text, blocks, reply) -> {
+      let current = option.map(state.turn, progress.cut(place(state), _, ""))
+      process.send(reply, here(state).post_blocks(text, blocks))
       State(..state, turn: current)
     }
     OpenCodeChannel(name, dir, reply) -> {

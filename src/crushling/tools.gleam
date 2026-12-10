@@ -13,6 +13,7 @@ import crushling/attachments
 import crushling/conversation.{type Conversation}
 import crushling/files
 import crushling/mcp
+import crushling/slack/data
 import crushling/slack/text
 import crushling/slack/workspace.{type Workspace}
 import crushling/sys
@@ -230,6 +231,20 @@ fn all() -> List(Tool) {
       },
     ),
     Tool(
+      name: "post_chart",
+      description: "Post a chart in the conversation you are working in, drawn by Slack from your numbers. Use one when numbers across a few categories or over time say more as a picture than as a list; at most one per answer, as charts are large. Count with jq first, so the numbers are right. Mention it in your reply rather than repeating its numbers.",
+      schema: data.chart_schema(),
+      enabled: always,
+      run: fn(ctx, arguments) { show(ctx, data.chart(arguments), "chart") },
+    ),
+    Tool(
+      name: "post_table",
+      description: "Post a sortable, paged table in the conversation you are working in, for results too long or too wide for a markdown table in your reply (up to 200 rows). For a few rows, write a markdown table in your reply instead.",
+      schema: data.table_schema(),
+      enabled: always,
+      run: fn(ctx, arguments) { show(ctx, data.table(arguments), "table") },
+    ),
+    Tool(
       name: "propose_pr",
       description: "Propose a pull request for the branch you pushed (a `crushling/…` branch): posts a card in the conversation, and a person opens the PR from it, as themselves. You can't open one yourself. Push first. The base is the branch you started from.",
       schema: schema(
@@ -297,6 +312,24 @@ fn all() -> List(Tool) {
       },
     ),
   ]
+}
+
+/// Post a chart or table the agent built, or tell it what to fix.
+fn show(
+  ctx: ToolCtx,
+  built: Result(data.Posted, String),
+  what: String,
+) -> Result(String, String) {
+  use data.Posted(text:, blocks:) <- result.try(built)
+  use posted <- result.try(ask(ctx.thread, thread.Show(text, blocks, _)))
+  posted
+  |> result.map(fn(ts) {
+    "posted the "
+    <> what
+    <> " (ts "
+    <> ts
+    <> "). Don't repeat its numbers in your reply."
+  })
 }
 
 fn schema(
