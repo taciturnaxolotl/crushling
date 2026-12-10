@@ -431,7 +431,8 @@ fn queued_prompts_and_bash_diff(wiring: Wiring) -> Nil {
   let second = await_finished(calls)
   let assert False = lost(second)
   let assert True = says(second, "BETA")
-  let assert True = string.contains(second.patch, "+second line")
+  // A thread with no repository attaches no patch.
+  let assert "" = second.patch
 
   // Snapshot shell calls must not end up in the agent's history, and the
   // workspace's own repository must only see the agent's edit.
@@ -1228,7 +1229,7 @@ fn fake_reply(
         tasks -> progress(render.plan_markdown(render.Plan(title:, tasks:)))
       }
     },
-    finish: fn(closing, _footer) {
+    finish: fn(closing) {
       let text = drain(latest, "")
       case
         [text, closing]

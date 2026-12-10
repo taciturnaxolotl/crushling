@@ -750,13 +750,15 @@ fn finish(state: State, current: Turn) -> Nil {
 }
 
 /// The patch to attach for the run, if any. A code channel's Code tab shows
-/// the diff instead, so it gets none.
+/// the diff instead, so it gets none, and a thread with no repository gets
+/// none either: what changed there is scratch work nobody asked to see.
 fn patch_for(state: State, current: Turn) -> Option(String) {
   case state.venue {
     venue.CodeChannel(repo: dir, ..) -> {
       show_code(state, here(state), dir, None)
       None
     }
+    venue.Thread -> None
     at -> {
       let base = case current.origin {
         turn.Asked(base:, ..) -> base
